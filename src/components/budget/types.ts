@@ -29,6 +29,8 @@ export interface Line {
   percentUsed: number;
   scheduled: (Occurrence & { nativeAmount?: number; nativeCurrency?: string })[];
   scheduledTotal: number;
+  /** Logged ahead for later this month: committed, not spent yet. */
+  planned: number;
   funding: LineFunding[];
   funded: number;
   unfunded: number;
@@ -55,6 +57,7 @@ export interface Group {
   over: number;
   spent: number;
   remaining: number;
+  planned: number;
   funded: number;
   unfunded: number;
   children: string[];
@@ -97,6 +100,7 @@ export interface Budget {
   expectedIncome: number;
   totalBudgeted: number;
   totalSpent: number;
+  totalPlanned: number;
   oneTimeExcluded: number;
   lines: Line[];
   unbudgeted: Line[];

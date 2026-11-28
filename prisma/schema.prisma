@@ -402,6 +402,13 @@ model Expense {
   // REVERSAL entry instead of being deleted.
   voidedAt       DateTime?
   voidReason     String?
+  // Logged ahead of its date (the user confirmed the future date): it has no
+  // ledger entry, so it moves no balance and counts as planned, not spent,
+  // until its date arrives and it books itself (bookDuePlannedExpenses).
+  pending        Boolean         @default(false)
+  // Why booking on its date failed (closed account, not enough money); it
+  // stays pending and is retried on the next run.
+  bookingError   String?
   // Client-generated key so a double-submitted form books one expense.
   idempotencyKey String?
   // One-time (non-budgeted) purchase: recorded in the ledger like any
@@ -421,6 +428,7 @@ model Expense {
   @@index([userId])
   @@index([accountId])
   @@index([categoryId])
+  @@index([pending, date])
 }
 
 /// A named occasion for related one-time purchases ("Liverpool move").

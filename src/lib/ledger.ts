@@ -417,6 +417,74 @@ export async function closeAccount(
 
 // ---------------------------------------------------------------- expenses
 
+/** How far ahead an expense can be logged. */
+export const MAX_DAYS_AHEAD = 366;
+
+/** Whether an expense dated `date` is logged as planned: only for a future
+ * date the user confirmed. A future date without confirmation is refused,
+ * so nothing is ever scheduled by accident. */
+async function plannedFor(tx: Tx, userId: string, date: Date, confirmed?: boolean) {
+  const owner = await tx.user.findUnique({ where: { id: userId }, select: { timezone: true } });
+  const today = todayIn(owner?.timezone || "UTC");
+  const day = dateOnly(date);
+  if (day <= today) return false;
+  if (!confirmed) throw new ValidationError("That date is in the future. Confirm you want to log it ahead of time: it books itself on that day.");
+  if (day.getTime() - today.getTime() > MAX_DAYS_AHEAD * 86_400_000) throw new ValidationError("An expense can be logged up to a year ahead.");
+  return true;
+}
+
+/**
+ * Books planned expenses whose date has arrived: each gets its ledger entry
+ * (at the amount and rate confirmed when it was logged) and starts counting
+ * as spent. One that can't be booked (its account was closed) stays planned
+ * with the reason, and is tried again next time. Safe to run concurrently:
+ * an expense is claimed by flipping `pending` before it's posted.
+ */
+export async function bookDuePlannedExpenses(now: Date = new Date(), userId?: string) {
+  const due = await db.expense.findMany({
+    where: { pending: true, voidedAt: null, date: { lte: new Date(now.getTime() + 86_400_000) }, ...(userId ? { userId } : {}) },
+    include: { user: { select: { timezone: true } } },
+    orderBy: { date: "asc" },
+  });
+  const result = { booked: 0, failed: 0 };
+  for (const e of due) {
+    if (dateOnly(e.date) > todayIn(e.user.timezone || "UTC", now)) continue;
+    try {
+      await db.$transaction(async (tx: Tx) => {
+        const claimed = await tx.expense.updateMany({ where: { id: e.id, pending: true, voidedAt: null }, data: { pending: false, bookingError: null } });
+        if (!claimed.count) return;
+        let currency = e.currency;
+        if (e.accountId) {
+          const account = await tx.account.findUniqueOrThrow({ where: { id: e.accountId } });
+          assertOpen(account);
+          currency = account.currency;
+        }
+        await post(tx, {
+          userId: e.userId,
+          accountId: e.accountId,
+          type: "EXPENSE",
+          amount: Number(e.accountAmount ?? e.amount),
+          currency,
+          date: e.date,
+          description: e.description ?? undefined,
+          expenseId: e.id,
+          categoryId: e.categoryId,
+          oneTime: e.oneTime,
+          countInBudget: e.countInBudget,
+        });
+        await audit(tx, e.userId, "expense", e.id, "expense.book_planned", `Booked planned expense ${e.description ?? ""}`.trim(), { date: isoDateOf(e.date) });
+      });
+      result.booked++;
+    } catch (err) {
+      result.failed++;
+      await db.expense.update({ where: { id: e.id }, data: { bookingError: err instanceof Error ? err.message : "Couldn't be booked." } }).catch(() => {});
+    }
+  }
+  return result;
+}
+
+const isoDateOf = (d: Date) => d.toISOString().slice(0, 10);
+
 export async function recordExpense(
   userId: string,
   input: {
@@ -436,6 +504,9 @@ export async function recordExpense(
     /** Required when `currency` isn't the account's: see expenseBooking. */
     exchangeRate?: number;
     accountAmount?: number;
+    /** The user confirmed a future date: log it now as planned (no ledger
+     * entry until the date arrives). Without it a future date is refused. */
+    planned?: boolean;
   }
 ) {
   const oneTime = input.oneTime ?? false;
@@ -460,6 +531,7 @@ export async function recordExpense(
         assertPostable(booking.postAmount, postCurrency, account.currency);
       }
 
+      const pending = await plannedFor(tx, userId, input.date, input.planned);
       const expense = await tx.expense.create({
         data: {
           userId,
@@ -477,8 +549,11 @@ export async function recordExpense(
           oneTime,
           countInBudget,
           projectId: oneTime ? (input.projectId ?? null) : null,
+          pending,
         },
       });
+      // Planned: nothing moves until its date (bookDuePlannedExpenses).
+      if (pending) return { expense, ledgerEntry: null, duplicate: false as const };
       const ledgerEntry = await post(tx, {
         userId,
         accountId: input.accountId,
@@ -541,6 +616,8 @@ export async function amendExpense(
      * amount changed; otherwise the original's confirmed rate is kept. */
     exchangeRate?: number;
     accountAmount?: number;
+    /** The user confirmed a future date (see recordExpense). */
+    planned?: boolean;
     categoryId?: string;
     amount?: number;
     date?: Date;
@@ -605,21 +682,25 @@ export async function amendExpense(
         oneTime,
         countInBudget,
         projectId,
+        // A planned expense keeping its (already confirmed) future date stays planned.
+        pending: await plannedFor(tx, userId, date, changes.planned ?? (original.pending && dateOnly(date).getTime() === dateOnly(original.date).getTime())),
       },
     });
-    await post(tx, {
-      userId,
-      accountId,
-      type: "EXPENSE",
-      amount: booking.postAmount,
-      currency: postCurrency,
-      date,
-      description,
-      expenseId: expense.id,
-      categoryId,
-      oneTime,
-      countInBudget,
-    });
+    if (!expense.pending) {
+      await post(tx, {
+        userId,
+        accountId,
+        type: "EXPENSE",
+        amount: booking.postAmount,
+        currency: postCurrency,
+        date,
+        description,
+        expenseId: expense.id,
+        categoryId,
+        oneTime,
+        countInBudget,
+      });
+    }
     await audit(tx, userId, "expense", expense.id, "expense.amend", `Edited expense ${description || ""}`.trim(), {
       replaces: expenseId,
     });

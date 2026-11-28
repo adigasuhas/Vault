@@ -505,7 +505,7 @@ export default function BudgetPage() {
     return (
       <div className="mt-2.5 flex h-1.5 overflow-hidden rounded-full bg-muted">
         <div className={cn("h-full transition-[width] duration-500", over ? "bg-negative" : pct >= 90 && Math.round(spent) !== Math.round(planned) ? "bg-warning" : "bg-foreground/70")} style={{ width: `${pct}%` }} />
-        {committedPct > 0 && <div className="h-full bg-info/40" style={{ width: `${committedPct}%` }} title="Still to pay from scheduled payments" />}
+        {committedPct > 0 && <div className="h-full bg-info/40" style={{ width: `${committedPct}%` }} title="Still to pay: scheduled payments and expenses logged ahead" />}
       </div>
     );
   };
@@ -587,7 +587,7 @@ export default function BudgetPage() {
                   )}
                 </div>
                 <div className="col-span-2 bg-card p-5 sm:col-span-1">
-                  <Stat label="Spent" value={formatMoney(Math.round(data.totalSpent), c)} hint={[data.totalBudgeted > 0 ? `${Math.round((data.totalSpent / data.totalBudgeted) * 100)}% of budget` : null, data.oneTimeExcluded > 0 ? `${formatMoney(Math.round(data.oneTimeExcluded), c)} of one-time purchases not counted` : null].filter(Boolean).join(" · ") || undefined} />
+                  <Stat label="Spent" value={formatMoney(Math.round(data.totalSpent), c)} hint={[data.totalBudgeted > 0 ? `${Math.round((data.totalSpent / data.totalBudgeted) * 100)}% of budget` : null, data.totalPlanned > 0 ? `${formatMoney(Math.round(data.totalPlanned), c)} more planned` : null, data.oneTimeExcluded > 0 ? `${formatMoney(Math.round(data.oneTimeExcluded), c)} of one-time purchases not counted` : null].filter(Boolean).join(" · ") || undefined} />
                 </div>
               </div>
               {available > 0 && (
@@ -681,7 +681,8 @@ export default function BudgetPage() {
                               )}
                             </div>
                           </div>
-                          {bar(g.spent, g.total, own?.scheduledTotal ?? 0)}
+                          {bar(g.spent, g.total, (own?.scheduledTotal ?? 0) + g.planned)}
+                          {g.planned > 0 && <p className="mt-1.5 text-[11.5px] text-muted-foreground">{formatMoney(Math.round(g.planned), c)} planned for later this month (not spent yet)</p>}
                           {own && details(own, g)}
                           {kids.length > 0 && isOpen && (
                             <ul aria-label={`${g.name}'s subcategories`} className="mt-3 divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">

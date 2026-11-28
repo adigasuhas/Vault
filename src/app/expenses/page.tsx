@@ -19,7 +19,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSepa
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConfirmAction } from "@/components/ConfirmAction";
-import { MoreHorizontal, Plus, Receipt, Search } from "lucide-react";
+import { CalendarClock, MoreHorizontal, Plus, Receipt, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCurrency } from "@/context/CurrencyContext";
 import { CurrencySwitch, ExchangeRateConfirm, fmtRate, marketRate, useConversion } from "@/components/app/ExchangeRateConfirm";
@@ -35,6 +35,9 @@ interface Expense {
    * confirmed rate (account currency per 1 `currency`). */
   accountAmount: string | null;
   exchangeRate: string | null;
+  /** Logged ahead of its date: books itself on that day. */
+  pending?: boolean;
+  bookingError?: string | null;
   date: string;
   description: string | null;
   voidedAt: string | null;
@@ -173,6 +176,12 @@ function ExpenseForm({
   const catName = categories.find((c) => c.id === categoryId)?.name;
   const today = localToday();
   const yesterday = isoDate(addDaysUTC(new Date(today), -1));
+  // Logging ahead of time: allowed up to a year out, with the user's say-so.
+  const maxDate = isoDate(addDaysUTC(new Date(today), 366));
+  const future = date > today;
+  const daysAhead = future ? Math.round((new Date(date).getTime() - new Date(today).getTime()) / 86_400_000) : 0;
+  const whenShort = formatDate(date, { day: "numeric", month: "short" });
+  const [askFuture, setAskFuture] = useState(false);
   const initialDebit = initial ? Number(initial.accountAmount ?? initial.amount) : 0;
   const overdraw = account && debit != null && !["CREDIT_CARD", "LOAN"].includes(account.accountType) && debit > Number(account.currentBalance) + (initial && initial.account?.id === account.id ? initialDebit : 0);
 
@@ -188,24 +197,32 @@ function ExpenseForm({
     }
   }
 
-  async function submit(e: React.FormEvent) {
+  function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!ready) return;
+    // A future date is never logged without the user confirming it first.
+    if (future) return setAskFuture(true);
+    save(false);
+  }
+
+  async function save(planned: boolean) {
     // The confirmed rate travels with the expense whenever it's converted.
     const fx = conv.needed ? { exchangeRate: conv.rate!, accountAmount: conv.debit! } : {};
     setBusy(true);
     try {
       if (editing) {
-        await api(`/api/expenses/${initial!.id}`, { method: "PATCH", body: { amount: amt, currency: cur, ...fx, date, categoryId, accountId, description: description || null } });
-        toast.success("Expense corrected. The original stays on the statement with its reversal.");
+        await api(`/api/expenses/${initial!.id}`, { method: "PATCH", body: { amount: amt, currency: cur, ...fx, date, categoryId, accountId, description: description || null, planned } });
+        toast.success(planned ? `Saved for ${whenShort}. It books itself that day.` : initial!.pending ? "Saved. It's booked now." : "Expense corrected. The original stays on the statement with its reversal.");
       } else {
-        const r = await api<{ duplicate: boolean; loanEmi?: { loanName: string; paidCount: number | null } }>("/api/expenses", { body: { amount: amt, date, categoryId, accountId, description: description || undefined, currency: cur, ...fx, idempotencyKey: key } });
+        const r = await api<{ duplicate: boolean; loanEmi?: { loanName: string; paidCount: number | null } }>("/api/expenses", { body: { amount: amt, date, categoryId, accountId, description: description || undefined, currency: cur, ...fx, idempotencyKey: key, planned } });
         toast.success(
           r.duplicate
             ? "Already logged. We didn't add it twice."
             : r.loanEmi
               ? `${formatMoney(amt, cur)} recorded as ${r.loanEmi.loanName} EMI${r.loanEmi.paidCount ? ` #${r.loanEmi.paidCount}` : ""}. It shows as paid in Loans & EMIs.`
-              : withDebit(`${formatMoney(amt, cur)} on ${catName} logged for ${formatDate(date, { day: "numeric", month: "short" })}`) + "."
+              : planned
+                ? `${formatMoney(amt, cur)} on ${catName} planned for ${whenShort}. It books itself that day; nothing has left ${account?.name ?? "the account"} yet.`
+                : withDebit(`${formatMoney(amt, cur)} on ${catName} logged for ${whenShort}`) + "."
         );
         setAmount("");
         setDescription("");
@@ -286,7 +303,7 @@ function ExpenseForm({
                 {l}
               </button>
             ))}
-            <Input id="x-date" type="date" required max={today} value={date} onChange={(e) => setDate(e.target.value)} className="w-[150px]" />
+            <Input id="x-date" type="date" required max={maxDate} value={date} onChange={(e) => setDate(e.target.value)} aria-describedby={future ? "x-future" : undefined} className="w-[150px]" />
           </div>
         </div>
         <div className="space-y-1.5">
@@ -294,6 +311,16 @@ function ExpenseForm({
           <Input id="x-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What was it? (optional)" />
         </div>
       </div>
+
+      {future && (
+        <div id="x-future" role="status" className="settle flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs">
+          <CalendarClock className="mt-px h-4 w-4 shrink-0 text-warning" />
+          <p className="max-w-prose text-pretty">
+            <span className="font-medium text-foreground">This is for a future date: {formatDate(date, { weekday: "long", day: "numeric", month: "long" })}</span>
+            {daysAhead === 1 ? ", tomorrow" : `, ${daysAhead} days from now`}. It&apos;s saved as planned: {account ? `${account.name}'s balance` : "your balance"} and what&apos;s spent don&apos;t change until that day, when it books itself. You&apos;ll be asked to confirm.
+          </p>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
         <div className="min-h-5 text-xs text-muted-foreground">
@@ -317,10 +344,28 @@ function ExpenseForm({
         <div className="flex gap-2">
           {onCancel && <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>}
           <Button type="submit" disabled={busy || !ready}>
-            {busy ? "Saving…" : editing ? (conv.needed ? "Confirm rate & save" : "Save correction") : conv.needed ? "Confirm rate & log" : "Log expense"}
+            {busy ? "Saving…" : future ? `${editing ? "Save" : "Log"} for ${whenShort}…` : editing ? (conv.needed ? "Confirm rate & save" : initial?.pending ? "Save and book now" : "Save correction") : conv.needed ? "Confirm rate & log" : "Log expense"}
           </Button>
         </div>
       </div>
+
+      <ConfirmAction
+        open={askFuture}
+        onOpenChange={setAskFuture}
+        destructive={false}
+        title={`Log this for ${formatDate(date, { weekday: "long", day: "numeric", month: "long", ...(date.slice(0, 4) !== today.slice(0, 4) ? { year: "numeric" } : {}) })}?`}
+        description={
+          <>
+            <p>
+              <b className="text-foreground">{formatMoney(amt, cur)}</b> on {catName ?? "this category"}
+              {account ? <> from <b className="text-foreground">{account.name}</b>{conv.needed && conv.debit != null ? ` (${formatMoney(conv.debit, account.currency)})` : ""}</> : null}, {daysAhead === 1 ? "tomorrow" : `${daysAhead} days from now`}.
+            </p>
+            <p>Until then it&apos;s planned: no money leaves the account and it doesn&apos;t count as spent. On that day it books itself. You can edit or cancel it under Upcoming before then.</p>
+          </>
+        }
+        confirmLabel={`Yes, log for ${whenShort}`}
+        onConfirm={() => save(true)}
+      />
     </form>
   );
 }
@@ -340,6 +385,8 @@ export default function ExpensesPage() {
   const [composer, setComposer] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
   const [removing, setRemoving] = useState<Expense | null>(null);
+  /** Planned expenses (logged ahead of their date), soonest first. */
+  const [upcoming, setUpcoming] = useState<Expense[]>([]);
 
   useEffect(() => {
     if (search.get("new") === "1") setComposer(true);
@@ -353,8 +400,12 @@ export default function ExpensesPage() {
   const loadList = useCallback(async () => {
     setError(null);
     try {
-      const d = await api<{ expenses: Expense[] }>(`/api/expenses?month=${month}&kind=monthly&includeVoided=1`);
+      const [d, u] = await Promise.all([
+        api<{ expenses: Expense[] }>(`/api/expenses?month=${month}&kind=monthly&includeVoided=1`),
+        api<{ expenses: Expense[] }>("/api/expenses?upcoming=1"),
+      ]);
       setExpenses(d.expenses);
+      setUpcoming(u.expenses);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -368,12 +419,14 @@ export default function ExpensesPage() {
   }, [loadList]);
 
   const live = useMemo(() => (expenses ?? []).filter((e) => !e.voidedAt), [expenses]);
+  const parentOfCat = useMemo(() => new Map(categories.map((c) => [c.id, c.parentId ?? null])), [categories]);
   const visible = useMemo(() => {
     const q = textFilter.trim().toLowerCase();
     const list = (expenses ?? []).filter(
       (e) =>
         (showRemoved || !e.voidedAt) &&
-        (filterCat === "ALL" || e.category.id === filterCat) &&
+        // A parent category takes in its subcategories.
+        (filterCat === "ALL" || e.category.id === filterCat || parentOfCat.get(e.category.id) === filterCat) &&
         (filterAcct === "ALL" || e.account?.id === filterAcct) &&
         (!q || `${e.description ?? ""} ${e.category.name} ${e.account?.name ?? ""}`.toLowerCase().includes(q))
     );
@@ -382,7 +435,7 @@ export default function ExpensesPage() {
     if (sort === "largest") list.sort((a, b) => amt(b) - amt(a));
     if (sort === "smallest") list.sort((a, b) => amt(a) - amt(b));
     return list;
-  }, [expenses, showRemoved, filterCat, filterAcct, textFilter, sort]);
+  }, [expenses, showRemoved, filterCat, filterAcct, textFilter, sort, parentOfCat]);
   const byDay = useMemo(() => {
     // Grouped by day when sorted by date; a flat list when sorted by amount.
     if (sort === "largest" || sort === "smallest") return [["", visible] as [string, Expense[]]];
@@ -393,10 +446,27 @@ export default function ExpensesPage() {
     }
     return [...m.entries()];
   }, [visible, sort]);
+  // Categories with spending this month, plus their parents (to see a whole group).
   const usedCats = useMemo(() => {
     const ids = new Set((expenses ?? []).map((e) => e.category.id));
+    for (const id of [...ids]) {
+      const p = parentOfCat.get(id);
+      if (p) ids.add(p);
+    }
     return categories.filter((c) => ids.has(c.id));
-  }, [expenses, categories]);
+  }, [expenses, categories, parentOfCat]);
+  // What the filters leave: count, total per currency, share of the month,
+  // and (for one account) what actually left it.
+  const filtering = filterCat !== "ALL" || filterAcct !== "ALL" || textFilter.trim() !== "";
+  const filtered = useMemo(() => {
+    const shown = visible.filter((e) => !e.voidedAt);
+    const byCur = new Map<string, number>();
+    for (const e of shown) byCur.set(e.currency, (byCur.get(e.currency) ?? 0) + Number(e.amount));
+    const acct = filterAcct !== "ALL" ? accounts.find((a) => a.id === filterAcct) : undefined;
+    const fromAccount = acct ? shown.reduce((t, e) => t + Number(e.accountAmount ?? e.amount), 0) : null;
+    const converted = acct ? shown.some((e) => e.accountAmount != null) : false;
+    return { count: shown.length, byCur: [...byCur.entries()].sort((a, b) => b[1] - a[1]), acct, fromAccount, converted };
+  }, [visible, filterAcct, accounts]);
   // Totals stay per currency — a USD forex-card spend is never added to rupees.
   const totals = useMemo(() => {
     const byCur = new Map<string, number>();
@@ -414,7 +484,13 @@ export default function ExpensesPage() {
   async function remove(e: Expense, reason?: string) {
     try {
       await api(`/api/expenses/${e.id}`, { method: "DELETE", body: { reason } });
-      toast.success(e.account ? `Removed. ${formatMoney(e.accountAmount ?? e.amount, e.account.currency)} is back in ${e.account.name}.` : "Removed.");
+      toast.success(
+        e.pending
+          ? `Cancelled. Nothing had left ${e.account?.name ?? "the account"}, and it won't be booked.`
+          : e.account
+            ? `Removed. ${formatMoney(e.accountAmount ?? e.amount, e.account.currency)} is back in ${e.account.name}.`
+            : "Removed."
+      );
       loadList();
       loadRefs();
     } catch (err) {
@@ -444,6 +520,46 @@ export default function ExpensesPage() {
             <ExpenseForm accounts={accounts} categories={categories} defaultCategoryId={search.get("category") ?? undefined} onSaved={refreshAll} onCategoryCreated={(c) => setCategories((cs) => [...cs, c])} />
           )}
         </Panel>
+      )}
+
+      {upcoming.length > 0 && (
+        <Section title="Upcoming" description="Logged ahead of their date. Each books itself on its day; until then nothing leaves the account and it isn't counted as spent.">
+          <Panel padded={false}>
+            <ul className="divide-y divide-border/70">
+              {upcoming.map((e) => (
+                <li key={e.id} className="flex items-center gap-3 px-5 py-3">
+                  <div className="w-14 shrink-0 text-center">
+                    <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{formatDate(e.date, { month: "short" })}</p>
+                    <p className="text-lg leading-tight font-semibold tabular-nums">{formatDate(e.date, { day: "numeric" })}</p>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm">{e.description || e.category.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {e.description ? `${e.category.name} · ` : ""}{e.account?.name ?? "No account"} · {formatDate(e.date, { weekday: "long" })}
+                    </p>
+                    {e.bookingError && <p className="mt-0.5 text-xs text-negative">Couldn&apos;t book: {e.bookingError}</p>}
+                  </div>
+                  {e.bookingError ? <StatusBadge tone="negative">Not booked</StatusBadge> : <StatusBadge tone="outline">Planned</StatusBadge>}
+                  <div className="text-right">
+                    <Money value={-Number(e.amount)} currency={e.currency} signed tone="muted" className="text-sm font-medium" />
+                    {e.accountAmount && e.account && <p className="text-[11px] text-muted-foreground tabular-nums">{formatMoney(e.accountAmount, e.account.currency)}</p>}
+                  </div>
+                  <div className="w-8">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon-sm" aria-label={`Actions for planned ${e.description || e.category.name}`}><MoreHorizontal className="h-4 w-4" /></Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => setEditing(e)}>Edit…</DropdownMenuItem>
+                        <DropdownMenuItem variant="destructive" onClick={() => setRemoving(e)}>Cancel it…</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
       )}
 
       <Section
@@ -486,9 +602,40 @@ export default function ExpensesPage() {
                 Show removed
               </label>
             </div>
+            {filtering && expenses !== null && (
+              <div aria-live="polite" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-muted-foreground">
+                    {[
+                      filterCat !== "ALL" ? (categories.find((c) => c.id === filterCat)?.path ?? "Category") : null,
+                      filterAcct !== "ALL" ? (filtered.acct?.name ?? "Account") : null,
+                      textFilter.trim() ? `“${textFilter.trim()}”` : null,
+                    ].filter(Boolean).join(" · ")}
+                    {" · "}
+                    {filtered.count} {filtered.count === 1 ? "expense" : "expenses"} in {monthLabel(month)}
+                  </p>
+                  <p className="mt-0.5 text-lg font-semibold tabular-nums">
+                    {filtered.byCur.length ? filtered.byCur.map(([cur, v]) => formatMoney(v, cur)).join(" + ") : "–"}
+                    {filtered.byCur.length === 1 && (() => {
+                      const [cur, v] = filtered.byCur[0];
+                      const monthTotal = totals.byCur.find(([c]) => c === cur)?.[1] ?? 0;
+                      return monthTotal > 0 && v < monthTotal ? <span className="ml-2 text-xs font-normal text-muted-foreground">{Math.round((v / monthTotal) * 100)}% of the month&apos;s {cur} spending</span> : null;
+                    })()}
+                  </p>
+                  {filtered.acct && filtered.converted && filtered.fromAccount != null && (
+                    <p className="text-xs text-muted-foreground tabular-nums">{formatMoney(filtered.fromAccount, filtered.acct.currency)} taken from {filtered.acct.name}</p>
+                  )}
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => { setFilterCat("ALL"); setFilterAcct("ALL"); setTextFilter(""); }}>
+                  <X className="h-3.5 w-3.5" /> Clear filters
+                </Button>
+              </div>
+            )}
             <Panel padded={false}>
               {expenses === null ? (
                 <div className="space-y-2 p-5">{[0, 1, 2, 3].map((i) => <SkeletonBlock key={i} className="h-10" />)}</div>
+              ) : byDay.length === 0 && filtering && (expenses ?? []).length > 0 ? (
+                <p className="px-5 py-8 text-center text-sm text-muted-foreground">No expenses in {monthLabel(month)} match these filters.</p>
               ) : byDay.length === 0 ? (
                 <div className="p-5">
                   <EmptyState icon={<Receipt className="h-5 w-5" />} title={`Nothing logged in ${monthLabel(month)}`} action={!composer ? <Button size="sm" variant="outline" onClick={() => setComposer(true)}>Log an expense</Button> : undefined}>
@@ -570,8 +717,12 @@ export default function ExpensesPage() {
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Edit expense</DialogTitle>
-            <DialogDescription>Saving books a correction: the original is reversed on the statement and the corrected expense is recorded.</DialogDescription>
+            <DialogTitle>{editing?.pending ? "Edit planned expense" : "Edit expense"}</DialogTitle>
+            <DialogDescription>
+              {editing?.pending
+                ? "Nothing has been booked yet. Keep a future date and it stays planned; pick today or earlier and it's booked now."
+                : "Saving books a correction: the original is reversed on the statement and the corrected expense is recorded."}
+            </DialogDescription>
           </DialogHeader>
           {editing && (
             <ExpenseForm
@@ -590,10 +741,15 @@ export default function ExpensesPage() {
       <ConfirmAction
         open={!!removing}
         onOpenChange={(o) => !o && setRemoving(null)}
-        title="Remove this expense?"
+        title={removing?.pending ? "Cancel this planned expense?" : "Remove this expense?"}
         withReason="Reason"
         description={
-          removing && (
+          removing && removing.pending ? (
+            <p>
+              {removing.description || removing.category.name} · {formatMoney(removing.amount, removing.currency)} planned for {formatDate(removing.date)}. Nothing has left{" "}
+              <b className="text-foreground">{removing.account?.name ?? "the account"}</b>, so nothing goes back; it just won&apos;t be booked.
+            </p>
+          ) : removing && (
             <>
               <p>
                 {removing.description || removing.category.name} · {formatMoney(removing.amount, removing.currency)} on {formatDate(removing.date)}.{" "}
@@ -604,7 +760,7 @@ export default function ExpensesPage() {
             </>
           )
         }
-        confirmLabel="Remove expense"
+        confirmLabel={removing?.pending ? "Cancel it" : "Remove expense"}
         onConfirm={(reason) => remove(removing!, reason)}
       />
     </div>

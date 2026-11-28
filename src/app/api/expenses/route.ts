@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { authed } from "@/lib/api";
-import { expenseBooking, recordExpense } from "@/lib/ledger";
+import { bookDuePlannedExpenses, expenseBooking, recordExpense } from "@/lib/ledger";
 import { parseJson, ValidationError } from "@/lib/validate";
 import { createExpenseSchema } from "@/lib/schemas";
 import { monthRange } from "@/lib/dates";
@@ -10,9 +10,26 @@ export const dynamic = "force-dynamic";
 
 /** `?month=YYYY-MM` (default: all, newest 300), `?categoryId`, `?accountId`,
  * `?kind=monthly|one_time`, `?projectId`, `?includeVoided=1` to also list
- * removed expenses (shown struck through). */
+ * removed expenses (shown struck through). Planned expenses (logged ahead of
+ * their date) are left out of these lists until they book; `?upcoming=1`
+ * lists them instead, soonest first. */
 export const GET = authed(async (req, { userId }) => {
   const sp = req.nextUrl.searchParams;
+  // Planned expenses whose day has come book themselves first.
+  await bookDuePlannedExpenses(new Date(), userId);
+  if (sp.get("upcoming") === "1") {
+    const expenses = await db.expense.findMany({
+      where: { userId, pending: true, voidedAt: null },
+      include: {
+        category: { select: { id: true, name: true } },
+        account: { select: { id: true, name: true, currency: true, status: true } },
+        project: { select: { id: true, name: true } },
+      },
+      orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+      take: 200,
+    });
+    return { expenses };
+  }
   const month = sp.get("month");
   const range = month && /^\d{4}-\d{2}$/.test(month) ? monthRange(month) : null;
   const expenses = await db.expense.findMany({
@@ -22,7 +39,7 @@ export const GET = authed(async (req, { userId }) => {
       ...(sp.get("accountId") ? { accountId: sp.get("accountId")! } : {}),
       ...(sp.get("projectId") ? { projectId: sp.get("projectId")! } : {}),
       ...(sp.get("kind") === "one_time" ? { oneTime: true } : sp.get("kind") === "monthly" ? { oneTime: false } : {}),
-      ...(sp.get("includeVoided") === "1" ? {} : { voidedAt: null }),
+      ...(sp.get("includeVoided") === "1" ? { OR: [{ pending: false }, { voidedAt: { not: null } }] } : { voidedAt: null, pending: false }),
       ...(range ? { date: { gte: range.start, lt: range.end } } : {}),
     },
     include: {
@@ -59,6 +76,9 @@ export const POST = authed(async (req, { userId }) => {
   const loan = await db.loan.findFirst({ where: { categoryId: category.id, userId }, select: { id: true, name: true } });
   if (loan) {
     if (!account) throw new ValidationError(`Choose the account the ${loan.name} EMI was paid from.`);
+    if (input.date && input.date > (await userToday(userId))) {
+      throw new ValidationError(`${loan.name}'s coming EMIs are already scheduled in Loans & payments. Log an EMI here on or after the day it's paid.`);
+    }
     if (input.oneTime) throw new ValidationError(`${loan.name} EMIs can't be one-time purchases. Untick "one-time" to log the EMI.`);
     // The EMI is what left the account, in the account's currency.
     const { postAmount } = expenseBooking(input.amount, currency, account.currency, input.exchangeRate, input.accountAmount);
@@ -81,6 +101,7 @@ export const POST = authed(async (req, { userId }) => {
     currency,
     exchangeRate: input.exchangeRate,
     accountAmount: input.accountAmount,
+    planned: input.planned,
     date: input.date ?? (await userToday(userId)),
     description: input.description,
     notes: input.notes,

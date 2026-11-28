@@ -72,6 +72,8 @@ export const createExpenseSchema = z.object({
   exchangeRate: zRate.optional(),
   accountAmount: zMoney.optional(),
   date: zIsoDate.optional(),
+  /** The user confirmed a future date: logged now, booked on that day. */
+  planned: z.boolean().optional(),
   description: optionalTrimmed,
   notes: optionalTrimmed,
   // Only web links: a `javascript:`/`data:` URL would run script if it were
@@ -94,6 +96,7 @@ export const amendExpenseSchema = z.object({
   currency: CURRENCY.optional(),
   exchangeRate: zRate.optional(),
   accountAmount: zMoney.optional(),
+  planned: z.boolean().optional(),
   categoryId: zId.optional(),
   amount: zMoney.optional(),
   date: zIsoDate.optional(),

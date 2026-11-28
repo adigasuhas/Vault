@@ -4,7 +4,7 @@ import { isNominalOf, overrideDateProblem, overridesKeptOnReanchor, projectOccur
 import { ValidationError } from "@/lib/validate";
 import { createFxConverter } from "@/lib/fx";
 import { loanAmortization } from "@/lib/loans";
-import { audit, postOccurrence, recordLoanPayment, reverseOccurrenceEntry, assertSufficientFunds, type Tx } from "@/lib/ledger";
+import { audit, bookDuePlannedExpenses, postOccurrence, recordLoanPayment, reverseOccurrenceEntry, assertSufficientFunds, type Tx } from "@/lib/ledger";
 import {
   dateOnly,
   isoDate,
@@ -103,7 +103,9 @@ export async function runDueSchedules(now: Date = new Date(), userId?: string) {
       result.failed++;
     }
   }
-  return result;
+  // Expenses logged ahead of their date book on the same run.
+  const planned = await bookDuePlannedExpenses(now, userId);
+  return { ...result, plannedExpensesBooked: planned.booked, plannedExpensesFailed: planned.failed };
 }
 
 async function processSchedule(tx: Tx, scheduleId: string, today: Date) {

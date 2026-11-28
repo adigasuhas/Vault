@@ -5,7 +5,7 @@ import { ensureDefaultCategories } from "@/lib/defaults";
 import { loadOccurrences, syncScheduledBudgets, userToday, type Occurrence } from "@/lib/schedules";
 import { monthKey, monthRange } from "@/lib/dates";
 import { createFxConverter, type FxConverter } from "@/lib/fx";
-import { audit, SPEND_EXPENSE, spendOf, type Tx } from "@/lib/ledger";
+import { audit, bookDuePlannedExpenses, SPEND_EXPENSE, spendOf, type Tx } from "@/lib/ledger";
 import { budgetGroups, groupSpent, planTotal, rootOf } from "@/lib/budget-tree";
 import { fundingView } from "@/lib/budget-funding";
 
@@ -112,6 +112,8 @@ export interface BudgetLine {
   /** Scheduled payments falling in this month for the category. */
   scheduled: Occurrence[];
   scheduledTotal: number;
+  /** Expenses logged ahead for later this month: committed, not yet spent. */
+  planned: number;
   /** Where the money for this line comes from. */
   funding: LineFunding[];
   funded: number;
@@ -147,6 +149,8 @@ export interface BudgetGroupView {
   over: number;
   spent: number;
   remaining: number;
+  /** Logged ahead for later this month (not spent yet). */
+  planned: number;
   funded: number;
   unfunded: number;
   /** Subcategories shown under it: budgeted ones, then any with spending. */
@@ -154,6 +158,7 @@ export interface BudgetGroupView {
 }
 
 export async function budgetForMonth(userId: string, month: string) {
+  await bookDuePlannedExpenses(new Date(), userId);
   const plan = await ensureMonthPlan(userId, month);
   const { start, end } = monthRange(month);
   const last = new Date(end.getTime() - 86_400_000);
@@ -218,6 +223,17 @@ export async function budgetForMonth(userId: string, month: string) {
     scheduledBy.set(p.categoryId, [...(scheduledBy.get(p.categoryId) ?? []), p]);
   }
 
+  // Expenses logged ahead for later this month: committed, not spent yet.
+  const plannedRows = await db.expense.findMany({
+    where: { userId, pending: true, voidedAt: null, date: { gte: start, lt: end } },
+    select: { categoryId: true, amount: true, currency: true, oneTime: true, countInBudget: true },
+  });
+  const plannedBy = new Map<string, number>();
+  for (const r of plannedRows) {
+    if (r.oneTime && !r.countInBudget) continue;
+    plannedBy.set(r.categoryId, (plannedBy.get(r.categoryId) ?? 0) + toPlan(Number(r.amount), r.currency));
+  }
+
   // Parent and subcategory lines form groups, each counted once.
   const parentOf = new Map(categories.map((c) => [c.id, c.parentId]));
   const groups = budgetGroups(allocations.map((a) => ({ categoryId: a.categoryId, amount: Number(a.budgetAmount) })), categories);
@@ -255,6 +271,7 @@ export async function budgetForMonth(userId: string, month: string) {
       percentUsed: budgetAmount > 0 ? Math.round((spent / budgetAmount) * 100) : spent > 0 ? 100 : 0,
       scheduled,
       scheduledTotal: scheduled.reduce((s, o) => s + o.amount, 0),
+      planned: roundMoney(group ? group.members.reduce((t, id) => t + (plannedBy.get(id) ?? 0), 0) : (plannedBy.get(a.categoryId) ?? 0)),
       funding: lineFunding,
       funded,
       unfunded: roundMoney(Math.max((group ? group.total : budgetAmount) - funded, 0)),
@@ -292,6 +309,7 @@ export async function budgetForMonth(userId: string, month: string) {
   const unbudgetedIds = new Set<string>();
   for (const [id, v] of spend) if (v > 0 && id !== "_none" && !covered(id)) unbudgetedIds.add(id);
   for (const id of scheduledBy.keys()) if (!covered(id)) unbudgetedIds.add(id);
+  for (const id of plannedBy.keys()) if (!covered(id)) unbudgetedIds.add(id);
   const unbudgeted: BudgetLine[] = [...unbudgetedIds].map((id) => {
     const scheduled = scheduledBy.get(id) ?? [];
     const spent = spend.get(id) ?? 0;
@@ -310,6 +328,7 @@ export async function budgetForMonth(userId: string, month: string) {
       percentUsed: spent > 0 ? 100 : 0,
       scheduled,
       scheduledTotal: scheduled.reduce((s, o) => s + o.amount, 0),
+      planned: roundMoney(plannedBy.get(id) ?? 0),
       funding: [],
       funded: 0,
       unfunded: 0,
@@ -334,6 +353,7 @@ export async function budgetForMonth(userId: string, month: string) {
       over: g.over,
       spent,
       remaining: g.total - spent,
+      planned: roundMoney(g.members.reduce((t, id) => t + (plannedBy.get(id) ?? 0), 0)),
       funded,
       unfunded: roundMoney(Math.max(g.total - funded, 0)),
       children: [...g.budgetedChildren, ...spentChildren],
@@ -355,6 +375,8 @@ export async function budgetForMonth(userId: string, month: string) {
     expectedIncome,
     totalBudgeted,
     totalSpent,
+    /** Logged ahead for later this month: not spent yet. */
+    totalPlanned: roundMoney([...plannedBy.values()].reduce((t, v) => t + v, 0)),
     oneTimeExcluded,
     lines,
     unbudgeted,
