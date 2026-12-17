@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { CartesianGrid, ComposedChart, Area, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, ComposedChart, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "@/lib/client";
 import { formatCompactMoney, formatMoney } from "@/lib/currencies";
 import { monthLabel, shiftMonth } from "@/lib/dates";
@@ -19,8 +19,8 @@ const BEFORE = "var(--muted-foreground)";
 
 /**
  * Spending per day and where the month ends up at that pace, for everything
- * and for each category. Refetched when `stamp` changes (something was
- * logged, edited or removed).
+ * and for each category. Shown when the user asks for it. Refetched when
+ * `stamp` changes (something was logged, edited or removed).
  */
 export function SpendingPace({ month, stamp }: { month: string; stamp: number }) {
   /** undefined: not loaded yet. null: nothing to show. */
@@ -46,15 +46,16 @@ export function SpendingPace({ month, stamp }: { month: string; stamp: number })
     };
   }, [month, wanted]);
 
-  if (data === null && !error) return null;
   const row = data ? (data.categories.find((c) => c.id === picked) ?? data.all) : null;
 
   return (
-    <Section title="Spending pace" description="What you log here, day by day. Scheduled bills and EMIs are left out.">
+    <Section title="Spending pace" description={`What you log here, day by day. Scheduled bills and EMIs are left out.${data?.missingRates.length ? ` No exchange rate for ${data.missingRates.join(", ")} yet, so those count one to one.` : ""}`}>
       {error ? (
         <ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} />
+      ) : data === undefined ? (
+        <SkeletonBlock className="h-[400px]" />
       ) : !data || !row ? (
-        <SkeletonBlock className="h-[430px]" />
+        <Panel className="text-sm text-muted-foreground">Nothing to show for {monthLabel(month)} yet. Log an expense and its pace appears here.</Panel>
       ) : (
         <Panel padded={false} className={cn("overflow-hidden transition-opacity lg:grid lg:grid-cols-[232px_minmax(0,1fr)]", loaded !== wanted && "opacity-60")}>
           <div className="relative border-b border-border lg:border-r lg:border-b-0">
@@ -112,7 +113,6 @@ function Detail({ data, row }: { data: PaceData; row: PaceRow }) {
   // Spending the daily figure leaves out, so the two add up on screen.
   const oneOffs = row.basis === "own" ? row.spent - row.perDay * days : 0;
   const text = advice();
-  const small = notes();
 
   return (
     <div className="min-w-0 p-5">
@@ -141,7 +141,6 @@ function Detail({ data, row }: { data: PaceData; row: PaceRow }) {
       </div>
       {text && <p className="mt-4 max-w-[64ch] text-sm">{text}</p>}
       <PaceChart data={data} row={row} before={before} />
-      {small.length > 0 && <p className="mt-3 max-w-[72ch] text-xs text-muted-foreground">{small.join(" ")}</p>}
     </div>
   );
 
@@ -162,22 +161,6 @@ function Detail({ data, row }: { data: PaceData; row: PaceRow }) {
     const by = today == null ? `${before}` : `by this day in ${before}`;
     if (Math.abs(diff) < Math.max(1, then * 0.03)) return `About the same as ${by}.`;
     return `${m(Math.abs(diff))} ${diff > 0 ? "more" : "less"} than ${by}.`;
-  }
-
-  /** How the figure was reached, where that isn't obvious. */
-  function notes() {
-    const out: string[] = [];
-    if (today != null) {
-      if (row.basis === "last") out.push(`It's too early in the month for a pace of its own, so this carries ${before}'s everyday spending forward.`);
-      if (row.basis === "none") out.push("There aren't enough days of spending to project from yet, so this counts only what's spent and planned.");
-      const big = row.once[0];
-      if (big && row.basis !== "none" && big.amount >= row.spent * 0.1) out.push(`${big.label} (${m(big.amount)}) is counted once, not carried forward.`);
-      if (row.planned > 0 && gap != null) out.push(`Includes ${m(row.planned)} of planned expenses.`);
-    }
-    if (row.limit != null && row.bills >= 1) out.push(`The budget here is what's left after ${m(row.bills)} of scheduled bills.`);
-    if (row.id === "ALL" && row.limit == null && data.categories.some((c) => c.limit != null)) out.push("There's no overall budget line because some of these categories don't have a budget.");
-    if (data.missingRates.length) out.push(`No exchange rate for ${data.missingRates.join(", ")} yet, so those amounts are counted one to one.`);
-    return out;
   }
 }
 
@@ -203,10 +186,13 @@ function crossing(from: number, to: number, limit: number | null) {
   return limit == null || to - from < 0.01 || limit <= from || limit >= to ? null : (to - limit) / (to - from);
 }
 
+const PLOT = 236;
+
 function PaceChart({ data, row, before }: { data: PaceData; row: PaceRow; before: string }) {
   const id = useId().replace(/:/g, "");
   const { currency, daysInMonth, month } = data;
   const today = data.today ?? daysInMonth;
+  const ahead = row.projection != null && today < daysInMonth;
   const points: Point[] = Array.from({ length: daysInMonth }, (_, i) => {
     const day = i + 1;
     return {
@@ -217,30 +203,41 @@ function PaceChart({ data, row, before }: { data: PaceData; row: PaceRow; before
     };
   });
   const end = row.projected ?? row.spent;
-  const top = Math.max(end, row.last[daysInMonth] ?? 0, 1);
+  const lastEnd = row.last[daysInMonth] ?? 0;
+  const top = Math.max(end, lastEnd, 1);
   // A budget far above the spending would flatten everything else.
   const limit = row.limit != null && row.limit <= top * 2.5 ? row.limit : null;
-  const ahead = row.projection != null && today < daysInMonth;
   const ticks = axis(Math.max(top, limit ?? 0) * 1.03);
-  const aheadLabel = row.basis === "none" ? "Spent and planned" : "If this pace holds";
+  const max = ticks[ticks.length - 1];
 
   const inkFor = (key: string, from: number, to: number) => {
     const at = crossing(from, to, limit);
     return { at, stroke: at != null ? `url(#${id}${key})` : limit != null && from >= limit ? OVER : INK };
   };
   const spent = inkFor("a", row.actual[1] ?? 0, row.spent);
-  const wash = inkFor("w", 0, row.spent);
   const coming = inkFor("p", row.spent, end);
   const date = (day: number) => formatDate(`${month}-${String(day).padStart(2, "0")}`, { day: "numeric", month: "short" });
+  const name = (m: string) => monthLabel(m, "short").split(" ")[0];
   const thisMonth = monthLabel(month).split(" ")[0];
+  const aheadLabel = row.basis === "none" ? "Spent and planned" : "At this pace";
+
+  // The month's ends, and today in between when there's room to say so.
+  const middle = ahead && today > 4 && today < daysInMonth - 3 ? today : ahead ? null : 15;
+  const marks = [1, ...(middle ? [middle] : []), daysInMonth];
+
+  // The lines are named where they end, kept apart when they finish close together.
+  const apart = ((end - lastEnd) / max) * PLOT;
+  const push = row.lastTotal > 0 && Math.abs(apart) < 15 ? (15 - Math.abs(apart)) / 2 : 0;
+  const lift = apart >= 0 ? push : -push;
+  const nameAt = (text: string, dy: number, fill: string, weight = 400) => ({ value: text, position: "right" as const, offset: 7, dy, fontSize: 11.5, fontWeight: weight, fill });
 
   return (
-    <figure className="mt-5">
-      <div className="h-[230px] sm:h-[260px]">
+    <figure className="mt-6">
+      <div style={{ height: PLOT + 34 }}>
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={points} margin={{ left: 0, right: 22, top: 8, bottom: 0 }} title={`${row.name}: running total by day`}>
+          <ComposedChart data={points} margin={{ left: 0, right: 36, top: 8, bottom: 0 }} title={`${row.name}: running total by day`}>
             <defs>
-              {([["a", spent.at], ["w", wash.at], ["p", coming.at]] as const).map(([key, at]) =>
+              {([["a", spent.at], ["p", coming.at]] as const).map(([key, at]) =>
                 at == null ? null : (
                   <linearGradient key={key} id={`${id}${key}`} x1="0" x2="0" y1="0" y2="1">
                     <stop offset={at} stopColor={OVER} />
@@ -249,27 +246,22 @@ function PaceChart({ data, row, before }: { data: PaceData; row: PaceRow; before
                 )
               )}
             </defs>
-            <CartesianGrid stroke="var(--border)" vertical={false} />
-            <XAxis dataKey="day" type="number" domain={[1, daysInMonth]} ticks={[1, 8, 15, 22, daysInMonth]} tickFormatter={date} tickLine={false} axisLine={false} fontSize={11} stroke="var(--muted-foreground)" tickMargin={6} interval={0} />
-            <YAxis domain={[0, ticks[ticks.length - 1]]} ticks={ticks} interval={0} tickFormatter={(v) => formatCompactMoney(Number(v), currency)} tickLine={false} axisLine={false} fontSize={11} stroke="var(--muted-foreground)" width={48} />
-            <Tooltip cursor={{ stroke: "var(--muted-foreground)", strokeOpacity: 0.45 }} isAnimationActive={false} content={({ active, payload }) => tip(active ? (payload?.[0]?.payload as Point | undefined) : undefined)} />
-            <Line type="linear" dataKey="last" stroke={BEFORE} strokeOpacity={0.75} strokeWidth={1.25} dot={false} activeDot={false} isAnimationActive={false} />
-            <Area type="linear" dataKey="actual" stroke="none" fill={wash.stroke} fillOpacity={0.07} activeDot={false} isAnimationActive={false} />
+            <CartesianGrid stroke="var(--border)" strokeOpacity={0.6} vertical={false} />
+            <XAxis dataKey="day" type="number" domain={[1, daysInMonth]} ticks={marks} tickFormatter={(d) => (ahead && d === today ? "Today" : date(Number(d)))} tickLine={false} axisLine={{ stroke: "var(--muted-foreground)", strokeOpacity: 0.5 }} fontSize={11.5} stroke="var(--muted-foreground)" tickMargin={8} interval={0} />
+            <YAxis domain={[0, max]} ticks={ticks.slice(1)} interval={0} tickFormatter={(v) => formatCompactMoney(Number(v), currency)} tickLine={false} axisLine={false} fontSize={11.5} stroke="var(--muted-foreground)" width={46} />
+            <Tooltip cursor={{ stroke: "var(--muted-foreground)", strokeOpacity: 0.4 }} isAnimationActive={false} content={({ active, payload }) => tip(active ? (payload?.[0]?.payload as Point | undefined) : undefined)} />
+            <Line type="stepAfter" dataKey="last" stroke={BEFORE} strokeOpacity={0.55} strokeWidth={1} dot={false} activeDot={false} isAnimationActive={false} />
             {limit != null && (
-              <ReferenceLine y={limit} stroke={BUDGET} strokeWidth={1.25} label={{ value: `Budget ${whole(limit, currency)}`, position: "insideBottomLeft", fontSize: 11, fill: "var(--foreground)", stroke: "var(--card)", strokeWidth: 4, paintOrder: "stroke", offset: 6 }} />
+              <ReferenceLine y={limit} stroke={BUDGET} strokeWidth={1} label={{ value: `${row.bills >= 1 ? "Budget after bills" : "Budget"} ${whole(limit, currency)}`, position: "insideBottomLeft", fontSize: 11.5, fill: BUDGET, stroke: "var(--card)", strokeWidth: 4, paintOrder: "stroke", offset: 6 }} />
             )}
-            {ahead && <Line type="linear" dataKey="projected" stroke={coming.stroke} strokeWidth={2} strokeDasharray="2 5" strokeLinecap="round" dot={false} activeDot={{ r: 4, fill: INK, stroke: "var(--card)", strokeWidth: 2 }} isAnimationActive={false} />}
-            <Line type="linear" dataKey="actual" stroke={spent.stroke} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false} activeDot={{ r: 4, fill: INK, stroke: "var(--card)", strokeWidth: 2 }} isAnimationActive={false} />
-            <ReferenceDot x={today} y={row.spent} r={4.5} fill={limit != null && row.spent > limit ? OVER : INK} stroke="var(--card)" strokeWidth={2} />
-            {ahead && <ReferenceDot x={daysInMonth} y={end} r={4} fill="var(--card)" stroke={limit != null && end > limit ? OVER : INK} strokeWidth={2} />}
+            {ahead && <Line type="linear" dataKey="projected" stroke={coming.stroke} strokeWidth={1} dot={false} activeDot={{ r: 3, fill: INK, stroke: "none" }} isAnimationActive={false} />}
+            <Line type="stepAfter" dataKey="actual" stroke={spent.stroke} strokeWidth={2.25} strokeLinejoin="miter" dot={false} activeDot={{ r: 3, fill: INK, stroke: "none" }} isAnimationActive={false} />
+            {ahead && <ReferenceDot x={today} y={row.spent} r={3.5} fill={limit != null && row.spent > limit ? OVER : INK} stroke="none" />}
+            <ReferenceDot x={daysInMonth} y={end} r={0} label={nameAt(name(month), -lift, "var(--foreground)", 600)} />
+            {row.lastTotal > 0 && <ReferenceDot x={daysInMonth} y={lastEnd} r={0} label={nameAt(name(shiftMonth(month, -1)), lift, "var(--muted-foreground)")} />}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
-      <figcaption className="mt-2 flex flex-wrap gap-x-5 gap-y-1 pl-12 text-xs text-muted-foreground">
-        <Key line={<line x1="1" x2="17" y1="5" y2="5" stroke={INK} strokeWidth="2" strokeLinecap="round" />}>{thisMonth}</Key>
-        {ahead && <Key line={<line x1="1" x2="17" y1="5" y2="5" stroke={INK} strokeWidth="2" strokeLinecap="round" strokeDasharray="1 5" />}>{aheadLabel}</Key>}
-        {row.lastTotal > 0 && <Key line={<line x1="1" x2="17" y1="5" y2="5" stroke={BEFORE} strokeOpacity="0.75" strokeWidth="1.25" />}>{before}</Key>}
-      </figcaption>
       {/* Wrapped: a table ignores the 1px box that hides it and would widen the page. */}
       <div className="sr-only">
       <table>
@@ -293,7 +285,7 @@ function PaceChart({ data, row, before }: { data: PaceData; row: PaceRow; before
   function tip(point?: Point) {
     if (!point) return null;
     const lines: [string, number | undefined][] = [
-      point.actual != null ? ["Spent by then", point.actual] : [row.basis === "none" ? "Spent and planned" : "At this pace", point.projected],
+      point.actual != null ? ["Spent by then", point.actual] : [aheadLabel, point.projected],
       [before, point.last],
       ["Budget", limit ?? undefined],
     ];
@@ -311,13 +303,4 @@ function PaceChart({ data, row, before }: { data: PaceData; row: PaceRow; before
       </div>
     );
   }
-}
-
-function Key({ line, children }: { line: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <svg aria-hidden width="18" height="10">{line}</svg>
-      {children}
-    </span>
-  );
 }

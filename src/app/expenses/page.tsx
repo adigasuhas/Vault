@@ -390,6 +390,7 @@ export default function ExpensesPage() {
   const [upcoming, setUpcoming] = useState<Expense[]>([]);
   /** Bumped when an expense changes, so the spending pace follows. */
   const [stamp, setStamp] = useState(0);
+  const [showPace, setShowPace] = useState(false);
 
   useEffect(() => {
     if (search.get("new") === "1") setComposer(true);
@@ -514,6 +515,7 @@ export default function ExpensesPage() {
         actions={
           <>
             <MonthSwitcher month={month} onChange={setMonth} />
+            <Button variant="outline" aria-expanded={showPace} aria-controls="pace" title="Spending per day, and where the month is heading" onClick={() => setShowPace((v) => !v)}>{showPace ? "Hide pace" : "Show pace"}</Button>
             <Button onClick={() => setComposer((c) => !c)} variant={composer ? "outline" : "default"}>{composer ? "Close" : <><Plus /> Log expense</>}</Button>
           </>
         }
@@ -530,7 +532,7 @@ export default function ExpensesPage() {
         </Panel>
       )}
 
-      <SpendingPace month={month} stamp={stamp} />
+      {showPace && <div id="pace"><SpendingPace month={month} stamp={stamp} /></div>}
 
       {upcoming.length > 0 && (
         <Section title="Upcoming" description="Logged ahead of their date. Each books itself on its day; until then nothing leaves the account and it isn't counted as spent.">
