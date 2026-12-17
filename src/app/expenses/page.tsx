@@ -21,6 +21,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ConfirmAction } from "@/components/ConfirmAction";
 import { CalendarClock, MoreHorizontal, Plus, Receipt, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SpendingPace } from "@/components/expenses/SpendingPace";
 import { useCurrency } from "@/context/CurrencyContext";
 import { CurrencySwitch, ExchangeRateConfirm, fmtRate, marketRate, useConversion } from "@/components/app/ExchangeRateConfirm";
 
@@ -387,6 +388,8 @@ export default function ExpensesPage() {
   const [removing, setRemoving] = useState<Expense | null>(null);
   /** Planned expenses (logged ahead of their date), soonest first. */
   const [upcoming, setUpcoming] = useState<Expense[]>([]);
+  /** Bumped when an expense changes, so the spending pace follows. */
+  const [stamp, setStamp] = useState(0);
 
   useEffect(() => {
     if (search.get("new") === "1") setComposer(true);
@@ -491,14 +494,14 @@ export default function ExpensesPage() {
             ? `Removed. ${formatMoney(e.accountAmount ?? e.amount, e.account.currency)} is back in ${e.account.name}.`
             : "Removed."
       );
-      loadList();
-      loadRefs();
+      refreshAll();
     } catch (err) {
       toast.error((err as Error).message);
     }
   }
 
   const refreshAll = () => {
+    setStamp((n) => n + 1);
     loadList();
     loadRefs();
   };
@@ -508,7 +511,12 @@ export default function ExpensesPage() {
       <PageHeader
         title="Expenses"
         description="Log what you spend, on any date. Each expense counts toward the budget for its own month."
-        actions={<Button onClick={() => setComposer((c) => !c)} variant={composer ? "outline" : "default"}>{composer ? "Close" : <><Plus /> Log expense</>}</Button>}
+        actions={
+          <>
+            <MonthSwitcher month={month} onChange={setMonth} />
+            <Button onClick={() => setComposer((c) => !c)} variant={composer ? "outline" : "default"}>{composer ? "Close" : <><Plus /> Log expense</>}</Button>
+          </>
+        }
       />
       {error && <ErrorState message={error} onRetry={refreshAll} />}
 
@@ -521,6 +529,8 @@ export default function ExpensesPage() {
           )}
         </Panel>
       )}
+
+      <SpendingPace month={month} stamp={stamp} />
 
       {upcoming.length > 0 && (
         <Section title="Upcoming" description="Logged ahead of their date. Each books itself on its day; until then nothing leaves the account and it isn't counted as spent.">
@@ -565,7 +575,6 @@ export default function ExpensesPage() {
       <Section
         title="Logged"
         description={`Everything dated in ${monthLabel(month)}`}
-        actions={<MonthSwitcher month={month} onChange={setMonth} />}
       >
         <div className="grid gap-6 lg:grid-cols-[1fr_260px]">
           <div className="space-y-3">
