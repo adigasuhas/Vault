@@ -22,10 +22,13 @@ import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, CornerDownRigh
 import { cn } from "@/lib/utils";
 import { useCurrency } from "@/context/CurrencyContext";
 import { MoneySources } from "@/components/budget/MoneySources";
+import { RepeatPicker, monthsText, type RepeatValue } from "@/components/budget/RepeatPicker";
 import { FundingEditor, useChoices, type FundingRow } from "@/components/budget/FundingEditor";
 import { sourceKey, type Account, type Budget, type Category, type Group, type Line } from "@/components/budget/types";
 
 const NEW = "__new__";
+/** Money to the cent: up to two decimals, never rounded to whole units. */
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const NONE = "__none__";
 const TOP = "__top__";
 
@@ -61,7 +64,9 @@ function LineForm({
   const [newParent, setNewParent] = useState<string | null>(subcategoryOf ?? null);
   const [amount, setAmount] = useState(line ? String(line.budgetAmount) : "");
   const [accountId, setAccountId] = useState(line?.accountId ?? "");
-  const [recurring, setRecurring] = useState(false);
+  // New lines repeat every month unless told otherwise.
+  const initialRepeat: RepeatValue = !line ? { mode: "MONTHLY" } : line.isRecurring ? { mode: "MONTHLY" } : { mode: "MONTHS", months: line.repeatMonths.length ? line.repeatMonths : [month] };
+  const [repeat, setRepeat] = useState<RepeatValue>(initialRepeat);
   const [scope, setScope] = useState<"MONTH" | "FORWARD">(line?.isRecurring ? "FORWARD" : "MONTH");
   const [rows, setRows] = useState<FundingRow[]>(() =>
     (line?.funding ?? []).map((f) => {
@@ -89,9 +94,11 @@ function LineForm({
     setBusy(true);
     try {
       const links = { loanId: loanId || null, paymentScheduleId: scheduleId || null };
+      const repeatChanged = JSON.stringify(repeat) !== JSON.stringify(initialRepeat);
+      const where = repeat.mode === "MONTHLY" ? `every month from ${monthLabel(month, "short")}` : repeat.months.length > 1 ? `in ${monthsText([month, ...repeat.months], month)}` : `for ${monthLabel(month)} only`;
       if (editing) {
-        await api(`/api/budget/allocations/${line!.id}`, { method: "PATCH", body: { budgetAmount: amt, accountId: accountId || null, scope, funding, ...links } });
-        toast.success(scope === "FORWARD" ? `Updated from ${monthLabel(month, "short")} onward.` : `Updated for ${monthLabel(month)}.`);
+        await api(`/api/budget/allocations/${line!.id}`, { method: "PATCH", body: { budgetAmount: amt, accountId: accountId || null, scope, funding, ...links, ...(repeatChanged ? { repeat } : {}) } });
+        toast.success(repeatChanged ? `Saved. ${line!.categoryName} now appears ${where}.` : scope === "FORWARD" ? `Updated from ${monthLabel(month, "short")} onward.` : `Updated for ${monthLabel(month)}.`);
       } else {
         await api("/api/budget/allocations", {
           body: {
@@ -99,12 +106,12 @@ function LineForm({
             ...(categoryId === NEW ? { newCategoryName: newName.trim(), newCategoryParentId: newParent } : { categoryId }),
             budgetAmount: amt,
             accountId: accountId || null,
-            recurring,
+            repeat,
             funding,
             ...links,
           },
         });
-        toast.success(recurring ? `Budgeted every month from ${monthLabel(month, "short")}.` : `Budgeted for ${monthLabel(month)}.`);
+        toast.success(`Budgeted ${where}.`);
       }
       onDone();
     } catch (err) {
@@ -179,27 +186,24 @@ function LineForm({
         </div>
       </div>
 
-      {!editing ? (
-        <label className="flex cursor-pointer gap-2.5 rounded-lg border border-border p-3">
-          <input type="checkbox" className="mt-0.5 accent-[var(--brass)]" checked={recurring} onChange={(e) => setRecurring(e.target.checked)} />
-          <span>
-            <span className="block text-sm">Repeat every month</span>
-            <span className="block text-xs text-muted-foreground">The amount, from {monthLabel(month)} onward. Funding is chosen each month.</span>
-          </span>
-        </label>
-      ) : (
-        <fieldset className="grid grid-cols-2 gap-2">
-          {(["MONTH", "FORWARD"] as const).map((s) => (
-            <label key={s} className={cn("flex cursor-pointer gap-2 rounded-lg border p-3 text-sm", scope === s ? "border-foreground/40 bg-card shadow-card" : "border-border")}>
-              <input type="radio" className="mt-0.5 accent-[var(--brass)]" checked={scope === s} onChange={() => setScope(s)} />
-              <span>
-                {s === "MONTH" ? `Only ${monthLabel(month, "short")}` : `${monthLabel(month, "short")} and later`}
-                <span className="block text-xs text-muted-foreground">{s === "MONTH" ? "Other months keep their amount" : line!.isRecurring ? "Also changes the recurring amount" : "Every later month that has this line"}</span>
-              </span>
-            </label>
-          ))}
+      {editing && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">A new amount applies to</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(["MONTH", "FORWARD"] as const).map((s) => (
+              <label key={s} className={cn("flex cursor-pointer gap-2 rounded-lg border p-3 text-sm", scope === s ? "border-foreground/40 bg-card shadow-card" : "border-border")}>
+                <input type="radio" className="mt-0.5 accent-[var(--brass)]" checked={scope === s} onChange={() => setScope(s)} />
+                <span>
+                  {s === "MONTH" ? `Only ${monthLabel(month, "short")}` : `${monthLabel(month, "short")} and later`}
+                  <span className="block text-xs text-muted-foreground">{s === "MONTH" ? "Other months keep their amount" : line!.isRecurring ? "Also changes the recurring amount" : "Every later month that has this line"}</span>
+                </span>
+              </label>
+            ))}
+          </div>
         </fieldset>
       )}
+
+      <RepeatPicker month={month} value={repeat} onChange={setRepeat} />
 
       <fieldset className="space-y-2.5 border-t border-border pt-4">
         <legend className="sr-only">Funding</legend>
@@ -266,7 +270,7 @@ function InlineAmount({ value, currency, onSave, label }: { value: number; curre
         aria-label={`${label}: ${formatMoney(value, currency)}. Change`}
         className="cursor-text rounded-md px-1.5 py-0.5 text-sm font-medium tabular-nums transition-colors hover:bg-muted"
       >
-        {formatMoney(Math.round(value), currency)}
+        {formatMoney(cents(value), currency)}
       </button>
     );
   }
@@ -282,8 +286,9 @@ function InlineAmount({ value, currency, onSave, label }: { value: number; curre
     <Input
       autoFocus
       type="number"
+      inputMode="decimal"
       min="0"
-      step="1"
+      step="0.01"
       disabled={busy}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
@@ -459,7 +464,7 @@ export default function BudgetPage() {
                   <span className="flex-1 truncate">{o.scheduleName}</span>
                   <StatusBadge tone={st.tone}>{st.label}</StatusBadge>
                   <span className="text-right tabular-nums">
-                    {o.nativeCurrency && o.nativeCurrency !== c ? <>{formatMoney(Math.round(o.nativeAmount!), o.nativeCurrency)} <span className="text-muted-foreground">≈ {formatMoney(Math.round(o.amount), c)}</span></> : formatMoney(Math.round(o.amount), c)}
+                    {o.nativeCurrency && o.nativeCurrency !== c ? <>{formatMoney(cents(o.nativeAmount!), o.nativeCurrency)} <span className="text-muted-foreground">≈ {formatMoney(cents(o.amount), c)}</span></> : formatMoney(cents(o.amount), c)}
                   </span>
                   <button className="cursor-pointer text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={() => openSchedule(o.scheduleId)}>Edit</button>
                 </li>
@@ -493,7 +498,7 @@ export default function BudgetPage() {
         <DropdownMenuItem asChild><Link href={`/expenses?new=1&category=${l.categoryId}`}>{l.scheduled.some((o) => o.kind === "EMI") ? "Log this EMI as paid" : "Log an expense"}</Link></DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => removeLine(l, "MONTH")}>Remove from {monthLabel(month, "short")}</DropdownMenuItem>
-        {l.isRecurring && <DropdownMenuItem variant="destructive" onClick={() => removeLine(l, "FORWARD")}>Stop repeating from {monthLabel(month, "short")}</DropdownMenuItem>}
+        {(l.isRecurring || l.repeatMonths.length > 1) && <DropdownMenuItem variant="destructive" onClick={() => removeLine(l, "FORWARD")}>Remove from {monthLabel(month, "short")} onward</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -504,14 +509,14 @@ export default function BudgetPage() {
     const over = spent > planned && spent > 0;
     return (
       <div className="mt-2.5 flex h-1.5 overflow-hidden rounded-full bg-muted">
-        <div className={cn("h-full transition-[width] duration-500", over ? "bg-negative" : pct >= 90 && Math.round(spent) !== Math.round(planned) ? "bg-warning" : "bg-foreground/70")} style={{ width: `${pct}%` }} />
+        <div className={cn("h-full transition-[width] duration-500", over ? "bg-negative" : pct >= 90 && cents(spent) !== cents(planned) ? "bg-warning" : "bg-foreground/70")} style={{ width: `${pct}%` }} />
         {committedPct > 0 && <div className="h-full bg-info/40" style={{ width: `${committedPct}%` }} title="Still to pay: scheduled payments and expenses logged ahead" />}
       </div>
     );
   };
 
   const leftCell = (remaining: number) =>
-    remaining < 0 ? <span className="text-negative">−{formatMoney(Math.round(-remaining), c)}</span> : <span className="text-muted-foreground">{formatMoney(Math.round(remaining), c)}</span>;
+    remaining < 0 ? <span className="text-negative">−{formatMoney(cents(-remaining), c)}</span> : <span className="text-muted-foreground">{formatMoney(cents(remaining), c)}</span>;
 
   return (
     <div className="space-y-8">
@@ -550,11 +555,11 @@ export default function BudgetPage() {
                   {usesSources ? (
                     <Stat
                       label="Available"
-                      value={formatMoney(Math.round(available), c)}
+                      value={formatMoney(cents(available), c)}
                       hint={[
-                        data.available!.received > 0 ? `${formatMoney(Math.round(data.available!.received), c)} received` : null,
-                        data.available!.expected > 0 ? `${formatMoney(Math.round(data.available!.expected), c)} expected` : null,
-                        data.available!.fromAccounts > 0 ? `${formatMoney(Math.round(data.available!.fromAccounts), c)} from balances` : null,
+                        data.available!.received > 0 ? `${formatMoney(cents(data.available!.received), c)} received` : null,
+                        data.available!.expected > 0 ? `${formatMoney(cents(data.available!.expected), c)} expected` : null,
+                        data.available!.fromAccounts > 0 ? `${formatMoney(cents(data.available!.fromAccounts), c)} from balances` : null,
                       ].filter(Boolean).join(" · ")}
                     />
                   ) : (
@@ -564,16 +569,16 @@ export default function BudgetPage() {
                         <Input type="number" min="0" value={incomeValue} onChange={(e) => setIncomeDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && saveIncome()} placeholder="0" aria-label="Planned income" className="h-9 text-lg font-semibold tabular-nums" />
                         {incomeDraft != null && Number(incomeDraft || 0) !== data.totalIncome && <Button size="sm" onClick={() => saveIncome()}>Save</Button>}
                       </div>
-                      {data.expectedIncome > 0 && Math.round(data.expectedIncome) !== Math.round(data.totalIncome) && (
-                        <button className="mt-1.5 cursor-pointer text-left text-xs text-brass hover:underline" onClick={() => saveIncome(Math.round(data.expectedIncome))}>
-                          Use {formatMoney(Math.round(data.expectedIncome), c)} from schedules
+                      {data.expectedIncome > 0 && cents(data.expectedIncome) !== cents(data.totalIncome) && (
+                        <button className="mt-1.5 cursor-pointer text-left text-xs text-brass hover:underline" onClick={() => saveIncome(cents(data.expectedIncome))}>
+                          Use {formatMoney(cents(data.expectedIncome), c)} from schedules
                         </button>
                       )}
                     </>
                   )}
                 </div>
                 <div className="bg-card p-5">
-                  <Stat label="Allocated" value={formatMoney(Math.round(data.totalBudgeted), c)} hint={available > 0 ? `${Math.round(allocatedPct)}% of ${usesSources ? "available" : "income"}` : undefined} />
+                  <Stat label="Allocated" value={formatMoney(cents(data.totalBudgeted), c)} hint={available > 0 ? `${Math.round(allocatedPct)}% of ${usesSources ? "available" : "income"}` : undefined} />
                 </div>
                 <div className="bg-card p-5">
                   {available === 0 ? (
@@ -581,13 +586,13 @@ export default function BudgetPage() {
                   ) : (
                     <Stat
                       label={left >= 0 ? "Unallocated" : "Over-allocated"}
-                      value={<span className={left < 0 ? "text-negative" : ""}>{formatMoney(Math.round(Math.abs(left)), c)}</span>}
+                      value={<span className={left < 0 ? "text-negative" : ""}>{formatMoney(cents(Math.abs(left)), c)}</span>}
                       hint={left > 0.5 ? "Not given a job yet" : left < -0.5 ? "Allocations exceed what's available" : "Every bit has a job"}
                     />
                   )}
                 </div>
                 <div className="col-span-2 bg-card p-5 sm:col-span-1">
-                  <Stat label="Spent" value={formatMoney(Math.round(data.totalSpent), c)} hint={[data.totalBudgeted > 0 ? `${Math.round((data.totalSpent / data.totalBudgeted) * 100)}% of budget` : null, data.totalPlanned > 0 ? `${formatMoney(Math.round(data.totalPlanned), c)} more planned` : null, data.oneTimeExcluded > 0 ? `${formatMoney(Math.round(data.oneTimeExcluded), c)} of one-time purchases not counted` : null].filter(Boolean).join(" · ") || undefined} />
+                  <Stat label="Spent" value={formatMoney(cents(data.totalSpent), c)} hint={[data.totalBudgeted > 0 ? `${Math.round((data.totalSpent / data.totalBudgeted) * 100)}% of budget` : null, data.totalPlanned > 0 ? `${formatMoney(cents(data.totalPlanned), c)} more planned` : null, data.oneTimeExcluded > 0 ? `${formatMoney(cents(data.oneTimeExcluded), c)} of one-time purchases not counted` : null].filter(Boolean).join(" · ") || undefined} />
                 </div>
               </div>
               {available > 0 && (
@@ -596,9 +601,9 @@ export default function BudgetPage() {
                     <div className={cn("h-full transition-[width] duration-500", left < -0.5 ? "bg-negative" : "bg-brass")} style={{ width: `${Math.min(100, allocatedPct)}%` }} />
                   </div>
                   <p className="mt-1.5 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span>{formatMoney(Math.round(data.totalBudgeted), c)} of {formatMoney(Math.round(available), c)} allocated</span>
-                    {usesSources && (unfundedTotal > 0.5 ? <span className="text-warning">{formatMoney(Math.round(unfundedTotal), c)} of the budget has no source yet</span> : data.totalBudgeted > 0 ? <span className="text-positive">Every line has a source</span> : null)}
-                    {usesSources && data.available!.short > 0.5 && <span className="text-warning">{formatMoney(Math.round(data.available!.short), c)} of the money counted on is no longer there</span>}
+                    <span>{formatMoney(cents(data.totalBudgeted), c)} of {formatMoney(cents(available), c)} allocated</span>
+                    {usesSources && (unfundedTotal > 0.5 ? <span className="text-warning">{formatMoney(cents(unfundedTotal), c)} of the budget has no source yet</span> : data.totalBudgeted > 0 ? <span className="text-positive">Every line has a source</span> : null)}
+                    {usesSources && data.available!.short > 0.5 && <span className="text-warning">{formatMoney(cents(data.available!.short), c)} of the money counted on is no longer there</span>}
                   </p>
                 </div>
               )}
@@ -650,6 +655,8 @@ export default function BudgetPage() {
                                   {cat?.color && <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: dot(cat.color) }} />}
                                   <span className="truncate">{g.name}</span>
                                   {own?.isRecurring && <span title="Repeats every month" className="text-muted-foreground"><Repeat className="h-3.5 w-3.5" /></span>}
+                                  {own && own.repeatMonths.length > 1 && <span title={`Only in ${monthsText(own.repeatMonths, month)}`} className="text-xs font-normal text-muted-foreground">{own.repeatMonths.length} months</span>}
+                                  {own && !own.isRecurring && own.repeatMonths.length <= 1 && <span title={`Only in ${monthLabel(month)}`} className="text-xs font-normal text-muted-foreground">this month only</span>}
                                   {own?.source === "SCHEDULE" && <StatusBadge tone="info" dot={false}>Scheduled</StatusBadge>}
                                   {kids.length > 0 && <span className="text-xs font-normal text-muted-foreground">{kids.length} sub</span>}
                                 </p>
@@ -660,14 +667,14 @@ export default function BudgetPage() {
                               {own ? (
                                 <InlineAmount value={own.budgetAmount} currency={c} label={g.name} onSave={(v) => saveAmount(own, v)} />
                               ) : (
-                                <span className="px-1.5 text-sm font-medium tabular-nums text-muted-foreground" title="The total of its subcategories">{formatMoney(Math.round(g.total), c)}</span>
+                                <span className="px-1.5 text-sm font-medium tabular-nums text-muted-foreground" title="The total of its subcategories">{formatMoney(cents(g.total), c)}</span>
                               )}
-                              {own && g.breakdown > 0 && <p className="px-1.5 text-[11px] text-muted-foreground tabular-nums">{formatMoney(Math.round(g.breakdown), c)} split</p>}
+                              {own && g.breakdown > 0 && <p className="px-1.5 text-[11px] text-muted-foreground tabular-nums">{formatMoney(cents(g.breakdown), c)} split</p>}
                             </div>
-                            <div className="hidden text-right text-sm tabular-nums sm:block"><span className={g.spent > g.total && g.spent > 0 ? "text-negative" : ""}>{formatMoney(Math.round(g.spent), c)}</span></div>
+                            <div className="hidden text-right text-sm tabular-nums sm:block"><span className={g.spent > g.total && g.spent > 0 ? "text-negative" : ""}>{formatMoney(cents(g.spent), c)}</span></div>
                             <div className="hidden text-right text-sm tabular-nums sm:block">{leftCell(g.remaining)}</div>
                             <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:justify-end">
-                              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(Math.round(g.spent), c)} spent · {g.remaining < 0 ? `${formatMoney(Math.round(-g.remaining), c)} over` : `${formatMoney(Math.round(g.remaining), c)} left`}</span>
+                              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(cents(g.spent), c)} spent · {g.remaining < 0 ? `${formatMoney(cents(-g.remaining), c)} over` : `${formatMoney(cents(g.remaining), c)} left`}</span>
                               {own ? (
                                 lineMenu(own, g)
                               ) : (
@@ -682,7 +689,7 @@ export default function BudgetPage() {
                             </div>
                           </div>
                           {bar(g.spent, g.total, (own?.scheduledTotal ?? 0) + g.planned)}
-                          {g.planned > 0 && <p className="mt-1.5 text-[11.5px] text-muted-foreground">{formatMoney(Math.round(g.planned), c)} planned for later this month (not spent yet)</p>}
+                          {g.planned > 0 && <p className="mt-1.5 text-[11.5px] text-muted-foreground">{formatMoney(cents(g.planned), c)} planned for later this month (not spent yet)</p>}
                           {own && details(own, g)}
                           {kids.length > 0 && isOpen && (
                             <ul aria-label={`${g.name}'s subcategories`} className="mt-3 divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">
@@ -696,7 +703,11 @@ export default function BudgetPage() {
                                       <div className="flex min-w-0 items-start gap-2 pl-1">
                                         <CornerDownRight aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                                         <div className="min-w-0">
-                                          <p className="truncate text-sm">{name}</p>
+                                          <p className="truncate text-sm">
+                                            {name}{" "}
+                                            {l && l.repeatMonths.length > 1 && <span title={`Only in ${monthsText(l.repeatMonths, month)}`} className="ml-1 text-xs text-muted-foreground">{l.repeatMonths.length} months</span>}
+                                            {l && !l.isRecurring && l.repeatMonths.length <= 1 && <span className="ml-1 text-xs text-muted-foreground">this month only</span>}
+                                          </p>
                                           <p className="truncate text-[11.5px] text-muted-foreground">
                                             {l ? (l.funding.length ? l.funding.map((f) => `${f.label.replace(/ \(\d+ \w+\)$/, "")} ${formatMoney(f.amount, c)}`).join(" · ") : `Part of ${g.name}`) : `Spent in ${g.name}, no amount of its own`}
                                           </p>
@@ -705,10 +716,10 @@ export default function BudgetPage() {
                                       <div className="text-right">
                                         {l ? <InlineAmount value={l.budgetAmount} currency={c} label={name} onSave={(v) => saveAmount(l, v)} /> : <span className="px-1.5 text-sm text-muted-foreground">–</span>}
                                       </div>
-                                      <div className="hidden text-right text-sm tabular-nums sm:block">{formatMoney(Math.round(spent), c)}</div>
+                                      <div className="hidden text-right text-sm tabular-nums sm:block">{formatMoney(cents(spent), c)}</div>
                                       <div className="hidden text-right text-sm tabular-nums sm:block">{l ? leftCell(l.budgetAmount - spent) : <span className="text-muted-foreground">–</span>}</div>
                                       <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:justify-end">
-                                        <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(Math.round(spent), c)} spent{l ? ` · ${formatMoney(Math.round(l.budgetAmount - spent), c)} left` : ""}</span>
+                                        <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(cents(spent), c)} spent{l ? ` · ${formatMoney(cents(l.budgetAmount - spent), c)} left` : ""}</span>
                                         {l ? lineMenu(l, null) : <Button size="sm" variant="ghost" onClick={() => setDialog({ line: null, prefill: id, subcategoryOf: g.categoryId })}>Budget it</Button>}
                                       </div>
                                     </div>
@@ -719,13 +730,13 @@ export default function BudgetPage() {
                               {g.unassigned > 0 && (
                                 <li className="flex items-center justify-between gap-3 px-3 py-2 text-xs text-muted-foreground">
                                   <span className="pl-6">Not split out: in {g.name}, for anything else</span>
-                                  <span className="tabular-nums">{formatMoney(Math.round(g.unassigned), c)}</span>
+                                  <span className="tabular-nums">{formatMoney(cents(g.unassigned), c)}</span>
                                 </li>
                               )}
                             </ul>
                           )}
                           {kids.length > 0 && !isOpen && g.unassigned > 0 && own && (
-                            <p className="mt-2 pl-7 text-[11.5px] text-muted-foreground">{formatMoney(Math.round(g.unassigned), c)} of it isn&apos;t split into a subcategory</p>
+                            <p className="mt-2 pl-7 text-[11.5px] text-muted-foreground">{formatMoney(cents(g.unassigned), c)} of it isn&apos;t split into a subcategory</p>
                           )}
                         </li>
                       );
@@ -742,8 +753,8 @@ export default function BudgetPage() {
                 {data.unbudgeted.map((l) => (
                   <div key={l.categoryId} className="flex flex-wrap items-center gap-3 px-5 py-3">
                     <p className="flex-1 text-sm">{catById.get(l.categoryId)?.path ?? l.categoryName}</p>
-                    {l.scheduledTotal > 0 && <span className="text-xs text-muted-foreground">{formatMoney(Math.round(l.scheduledTotal), c)} scheduled</span>}
-                    <span className="text-sm font-medium tabular-nums">{formatMoney(Math.round(l.spent), c)}</span>
+                    {l.scheduledTotal > 0 && <span className="text-xs text-muted-foreground">{formatMoney(cents(l.scheduledTotal), c)} scheduled</span>}
+                    <span className="text-sm font-medium tabular-nums">{formatMoney(cents(l.spent), c)}</span>
                     {(data.hasPlan || !data.isPast) && (
                       <Button size="sm" variant="outline" onClick={() => setDialog({ line: null, prefill: l.categoryId })}>Budget it</Button>
                     )}

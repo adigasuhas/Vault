@@ -4,7 +4,7 @@ import { authed } from "@/lib/api";
 import { parseJson, ValidationError } from "@/lib/validate";
 import { addAllocationSchema } from "@/lib/schemas";
 import { audit, type Tx } from "@/lib/ledger";
-import { ensureMonthPlan, newPlanCurrency } from "@/lib/budget";
+import { ensureMonthPlan, newPlanCurrency, setRepeat } from "@/lib/budget";
 import { createCategoryTx } from "@/lib/categories";
 import { applyLineFunding, assertLineLinks, prepareFunding } from "@/lib/budget-funding";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 /** One workflow for adding a budget line: category (existing, or a new one,
  * optionally as a subcategory), the account/card it's paid from, amount,
- * whether it repeats every month from this month onward, where its money
+ * which months it repeats in (every month, or only some), where its money
  * comes from, and (optionally) the loan or scheduled payment it plans for.
  * The line and its funding are saved together, or not at all. Nothing here
  * moves money: budgets are plans. */
@@ -59,40 +59,17 @@ export const POST = authed(async (req, { userId }) => {
             paymentScheduleId: input.paymentScheduleId ?? null,
           },
         });
-        if (input.recurring) {
-          await tx.category.update({
-            where: { id: category.id },
-            data: {
-              isDefault: true,
-              defaultAmount: input.budgetAmount,
-              defaultAccountId: input.accountId ?? null,
-              defaultSince: input.month,
-              defaultCurrency: plan.currency,
-            },
-          });
-          // Later months that already have a plan get the line too.
-          const later = await tx.budgetPlan.findMany({ where: { userId, month: { gt: input.month } } });
-          for (const p of later) {
-            await tx.budgetCategoryAllocation.upsert({
-              where: { budgetPlanId_categoryId: { budgetPlanId: p.id, categoryId: category.id } },
-              update: {},
-              create: {
-                budgetPlanId: p.id,
-                categoryId: category.id,
-                budgetAmount: input.budgetAmount,
-                accountId: input.accountId ?? null,
-                source: "RECURRING",
-                sortOrder: category.sortOrder,
-              },
-            });
-          }
+        // Every month, or only the months picked. Without either, just this month.
+        const repeat = input.repeat ?? (input.recurring ? ({ mode: "MONTHLY" } as const) : null);
+        if (repeat) {
+          await setRepeat(tx, userId, category.id, input.month, repeat, { amount: input.budgetAmount, accountId: input.accountId ?? null, currency: plan.currency });
         } else if (!category.defaultAccountId && input.accountId) {
           await tx.category.update({ where: { id: category.id }, data: { defaultAccountId: input.accountId } });
         }
         if (prep && input.funding) await applyLineFunding(tx, userId, prep, allocation.id, input.funding);
         await audit(tx, userId, "budget", allocation.id, "budget.add", `Budgeted ${category.name} for ${input.month}`, {
           amount: input.budgetAmount,
-          recurring: input.recurring,
+          repeat: input.repeat ?? (input.recurring ? { mode: "MONTHLY" } : null),
           loanId: input.loanId ?? null,
           paymentScheduleId: input.paymentScheduleId ?? null,
         });

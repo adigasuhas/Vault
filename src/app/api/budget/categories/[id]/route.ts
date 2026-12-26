@@ -31,7 +31,7 @@ export const PATCH = authed<{ id: string }>(async (req, { userId, params }) => {
         where: { id: existing.id },
         data: {
           ...(input.isDefault !== undefined
-            ? { isDefault: input.isDefault, ...(input.isDefault && !existing.isDefault ? { defaultSince: current } : {}) }
+            ? { isDefault: input.isDefault, ...(input.isDefault ? { budgetMonths: [] } : {}), ...(input.isDefault && !existing.isDefault ? { defaultSince: current } : {}) }
             : {}),
         },
       });

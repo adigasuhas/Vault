@@ -349,6 +349,9 @@ model Category {
   isSystem         Boolean    @default(false)
   // "Repeats every month" (historical name): stamped into each new month's budget.
   isDefault        Boolean    @default(false)
+  // When it repeats only in some months: those months (YYYY-MM). Empty means
+  // every month from defaultSince.
+  budgetMonths     String[]   @default([])
   // Used as the starting budgetAmount when a default category auto-populates
   // a new month (see ensureBudgetPlanWithAllocations) — lets a source like a
   // Loan's EMI pre-fill every future month's budget instead of starting at 0.

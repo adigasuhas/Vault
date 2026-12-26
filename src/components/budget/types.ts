@@ -20,6 +20,8 @@ export interface Line {
   categoryName: string;
   parentId: string | null;
   isRecurring: boolean;
+  /** Repeats only in these months (YYYY-MM). */
+  repeatMonths: string[];
   source: string;
   accountId: string | null;
   accountName: string | null;

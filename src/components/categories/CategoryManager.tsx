@@ -32,6 +32,8 @@ export interface CategoryItem {
   sortOrder: number;
   isSystem: boolean;
   isDefault: boolean;
+  /** Repeats only in these months. */
+  budgetMonths?: string[];
   loan: { id: string; name: string } | null;
 }
 
@@ -185,7 +187,7 @@ export function CategoryManager() {
           <p className={cn("truncate text-sm", c.depth === 0 && "font-medium")}>{c.name}</p>
           {(kids.length > 0 || c.isDefault || c.loan) && (
             <p className="truncate text-[11.5px] text-muted-foreground">
-              {[kids.length ? plural(kids.length, "subcategory", "subcategories") : null, c.isDefault ? "repeats monthly" : null, c.loan ? `EMIs of ${c.loan.name}` : null].filter(Boolean).join(" · ")}
+              {[kids.length ? plural(kids.length, "subcategory", "subcategories") : null, c.isDefault ? (c.budgetMonths?.length ? `budgeted in ${c.budgetMonths.length} months` : "repeats monthly") : null, c.loan ? `EMIs of ${c.loan.name}` : null].filter(Boolean).join(" · ")}
             </p>
           )}
         </div>

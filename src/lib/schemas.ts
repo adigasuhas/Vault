@@ -225,6 +225,11 @@ export const noteSchema = z.object({ note: z.string().trim().max(300).optional()
 // ---- Budget ----
 /** One workflow: pick (or name) a category, the account/card it's paid from,
  * the amount, and whether it repeats every month from this one onward. */
+/** Every month, or only the months picked (YYYY-MM). */
+const BUDGET_REPEAT = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("MONTHLY") }),
+  z.object({ mode: z.literal("MONTHS"), months: z.array(MONTH).min(1).max(36) }),
+]);
 /** A money source for a budget line: one already in the month, an income
  * occurrence (schedule + nominal date), or an account's balance. */
 const BUDGET_SOURCE_REF = z.union([
@@ -252,6 +257,8 @@ export const addAllocationSchema = z
     budgetAmount: zMoneyNonNegative.default(0),
     accountId: zId.nullish(),
     recurring: z.boolean().default(false),
+    /** Which months the line appears in. Wins over `recurring`. */
+    repeat: BUDGET_REPEAT.optional(),
     funding: budgetFundingSchema.optional(),
     loanId: zId.nullish(),
     paymentScheduleId: zId.nullish(),
@@ -269,6 +276,8 @@ export const patchAllocationSchema = z.object({
   funding: budgetFundingSchema.optional(),
   loanId: zId.nullish(),
   paymentScheduleId: zId.nullish(),
+  /** Which months this category's line appears in, from this month on. */
+  repeat: BUDGET_REPEAT.optional(),
 });
 export const deleteAllocationSchema = z.object({ scope: z.enum(["MONTH", "FORWARD"]).default("MONTH") });
 /** A colour from the chart series palette (1–8), or none. */

@@ -64,7 +64,7 @@ async function createOrSyncPlan(userId: string, month: string, fxOutside: FxConv
     const currency = user.budgetCurrency ?? user.baseCurrency;
     const plan = await tx.budgetPlan.create({ data: { userId, month, currency } });
     const recurring = await tx.category.findMany({
-      where: { userId, isDefault: true, OR: [{ defaultSince: null }, { defaultSince: { lte: month } }] },
+      where: { userId, ...repeatsIn(month) },
       orderBy: { sortOrder: "asc" },
     });
     if (recurring.length) {
@@ -86,6 +86,65 @@ async function createOrSyncPlan(userId: string, month: string, fxOutside: FxConv
   });
 }
 
+/** Categories whose budget repeats into `month`: every month from when it
+ * started, or only the months picked for it. */
+export function repeatsIn(month: string) {
+  return {
+    isDefault: true,
+    AND: [
+      { OR: [{ defaultSince: null }, { defaultSince: { lte: month } }] },
+      { OR: [{ budgetMonths: { isEmpty: true } }, { budgetMonths: { has: month } }] },
+    ],
+  };
+}
+
+export type Repeat = { mode: "MONTHLY" } | { mode: "MONTHS"; months: string[] };
+
+/**
+ * Sets which months a category's budget line appears in, from `month` (the
+ * line being added or edited, which always stays): every month, or only the
+ * months picked. Months that already have a plan, from this month on, gain
+ * or lose the line to match; past months are history and never change. A
+ * line that has funding is kept rather than silently dropped.
+ */
+export async function setRepeat(tx: Tx, userId: string, categoryId: string, month: string, repeat: Repeat, base: { amount: number; accountId: string | null; currency: string }) {
+  const current = monthKey(await userToday(userId));
+  const cat = await tx.category.findFirstOrThrow({ where: { id: categoryId, userId } });
+  const months = repeat.mode === "MONTHS" ? [...new Set([month, ...repeat.months])].filter((m) => m >= month).sort() : [];
+  const once = repeat.mode === "MONTHS" && months.length === 1;
+  await tx.category.update({
+    where: { id: categoryId },
+    data: once
+      ? { isDefault: false, budgetMonths: [] }
+      : {
+          isDefault: true,
+          budgetMonths: months,
+          defaultAmount: base.amount,
+          defaultCurrency: base.currency,
+          defaultAccountId: base.accountId ?? cat.defaultAccountId,
+          defaultSince: repeat.mode === "MONTHS" ? months[0] : cat.isDefault && cat.budgetMonths.length === 0 && cat.defaultSince && cat.defaultSince <= month ? cat.defaultSince : month,
+        },
+  });
+  const wanted = (m: string) => (repeat.mode === "MONTHLY" ? m >= month : months.includes(m));
+  const plans = await tx.budgetPlan.findMany({ where: { userId, month: { gte: current > month ? current : month, not: month } } });
+  let kept = 0;
+  for (const p of plans) {
+    if (wanted(p.month)) {
+      await tx.budgetCategoryAllocation.upsert({
+        where: { budgetPlanId_categoryId: { budgetPlanId: p.id, categoryId } },
+        update: {},
+        create: { budgetPlanId: p.id, categoryId, budgetAmount: base.amount, accountId: base.accountId, sortOrder: cat.sortOrder, source: "RECURRING" },
+      });
+    } else {
+      const line = await tx.budgetCategoryAllocation.findUnique({ where: { budgetPlanId_categoryId: { budgetPlanId: p.id, categoryId } }, include: { _count: { select: { funding: true } } } });
+      if (!line) continue;
+      if (line._count.funding) kept++;
+      else await tx.budgetCategoryAllocation.delete({ where: { id: line.id } });
+    }
+  }
+  return { keptFunded: kept };
+}
+
 export interface LineFunding {
   sourceId: string;
   label: string;
@@ -101,7 +160,10 @@ export interface BudgetLine {
   categoryName: string;
   /** The parent category, for a subcategory. */
   parentId: string | null;
+  /** Repeats every month. */
   isRecurring: boolean;
+  /** Repeats only in these months (empty: every month, or this month only). */
+  repeatMonths: string[];
   source: string;
   accountId: string | null;
   accountName: string | null;
@@ -261,7 +323,8 @@ export async function budgetForMonth(userId: string, month: string) {
       categoryId: a.categoryId,
       categoryName: a.category.name,
       parentId: a.category.parentId,
-      isRecurring: a.category.isDefault,
+      isRecurring: a.category.isDefault && a.category.budgetMonths.length === 0,
+      repeatMonths: a.category.isDefault ? a.category.budgetMonths : [],
       source: a.source,
       accountId: a.accountId,
       accountName: a.account?.name ?? null,
@@ -319,6 +382,7 @@ export async function budgetForMonth(userId: string, month: string) {
       categoryName: catName.get(id)?.name ?? "Uncategorised",
       parentId: catName.get(id)?.parentId ?? null,
       isRecurring: !!catName.get(id)?.isDefault,
+      repeatMonths: [],
       source: "NONE",
       accountId: null,
       accountName: null,

@@ -205,7 +205,7 @@ export async function deleteCategory(userId: string, id: string, opts: { reassig
         if (cat.isDefault && !target.isDefault) {
           await tx.category.update({
             where: { id: target.id },
-            data: { isDefault: true, defaultAmount: cat.defaultAmount, defaultCurrency: cat.defaultCurrency, defaultAccountId: target.defaultAccountId ?? cat.defaultAccountId, defaultSince: cat.defaultSince },
+            data: { isDefault: true, budgetMonths: cat.budgetMonths, defaultAmount: cat.defaultAmount, defaultCurrency: cat.defaultCurrency, defaultAccountId: target.defaultAccountId ?? cat.defaultAccountId, defaultSince: cat.defaultSince },
           });
         }
       } else if (lines.length) {

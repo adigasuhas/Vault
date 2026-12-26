@@ -3,6 +3,7 @@ import { authed, notFound } from "@/lib/api";
 import { parseJson, ValidationError } from "@/lib/validate";
 import { deleteAllocationSchema, patchAllocationSchema } from "@/lib/schemas";
 import { audit, type Tx } from "@/lib/ledger";
+import { setRepeat } from "@/lib/budget";
 import { applyLineFunding, assertFundingFits, assertLineLinks, prepareFunding } from "@/lib/budget-funding";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +67,13 @@ export const PATCH = authed<{ id: string }>(async (req, { userId, params }) => {
         },
       });
     }
+    if (input.repeat) {
+      await setRepeat(tx, userId, allocation.categoryId, allocation.budgetPlan.month, input.repeat, {
+        amount: input.budgetAmount ?? Number(allocation.budgetAmount),
+        accountId: input.accountId !== undefined ? input.accountId : allocation.accountId,
+        currency: allocation.budgetPlan.currency,
+      });
+    }
     if (prep && input.funding) await applyLineFunding(tx, userId, prep, allocation.id, input.funding);
     await audit(tx, userId, "budget", allocation.id, "budget.update", `Budget for ${allocation.category.name} changed (${input.scope === "FORWARD" ? `from ${allocation.budgetPlan.month} on` : allocation.budgetPlan.month})`, {
       from: Number(allocation.budgetAmount),
@@ -73,6 +81,7 @@ export const PATCH = authed<{ id: string }>(async (req, { userId, params }) => {
       accountId: input.accountId ?? null,
       loanId: input.loanId ?? null,
       paymentScheduleId: input.paymentScheduleId ?? null,
+      repeat: input.repeat ?? null,
     });
     return { updated: targets.length };
   }, { timeout: 30_000 });
@@ -94,7 +103,7 @@ export const DELETE = authed<{ id: string }>(async (req, { userId, params }) => 
         where: { categoryId: allocation.categoryId, budgetPlan: { userId, month: { gte: allocation.budgetPlan.month } } },
       });
       if (allocation.category.isDefault) {
-        await tx.category.update({ where: { id: allocation.categoryId }, data: { isDefault: false, defaultAmount: 0 } });
+        await tx.category.update({ where: { id: allocation.categoryId }, data: { isDefault: false, defaultAmount: 0, budgetMonths: [] } });
       }
     } else {
       await tx.budgetCategoryAllocation.delete({ where: { id: allocation.id } });

@@ -977,6 +977,7 @@ export async function ensureRecurringLine(tx: Tx, userId: string, categoryId: st
   const fx = await createFxConverter(userId, owner.baseCurrency, { refresh: false, client: tx });
   for (const plan of plans) {
     if (cat.defaultSince && cat.defaultSince > plan.month) continue;
+    if (cat.budgetMonths.length && !cat.budgetMonths.includes(plan.month)) continue;
     const amount = fx.convertTo(Number(cat.defaultAmount), cat.defaultCurrency ?? plan.currency, plan.currency) ?? Number(cat.defaultAmount);
     await tx.budgetCategoryAllocation.upsert({
       where: { budgetPlanId_categoryId: { budgetPlanId: plan.id, categoryId } },
