@@ -52,6 +52,8 @@ export const GET = authed<{ id: string }>(async (req, { userId, params }) => {
       scheduleName: e.creditExecution?.scheduledCredit.name ?? null,
       reversedAt: e.reversedAt,
       isReversal: e.type === "REVERSAL",
+      flag: e.flag,
+      flagNote: e.flagNote,
       runningBalance: running,
     };
   });

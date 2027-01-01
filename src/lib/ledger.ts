@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { Prisma, type LedgerEntryType } from "@prisma/client";
 import { ValidationError, MAX_AMOUNT, roundMoney } from "@/lib/validate";
+import { formatMoney } from "@/lib/currencies";
 import { loanAmortization, loanProgress } from "@/lib/loans";
 import { dateOnly, nthOccurrence, todayIn, type Frequency } from "@/lib/dates";
 
@@ -166,6 +167,9 @@ type PostInput = {
   reversalOfId?: string;
   oneTime?: boolean;
   countInBudget?: boolean;
+  /** Marks the entry in every statement (BALANCE_EDIT), with the user's comment. */
+  flag?: string;
+  flagNote?: string;
 };
 
 /** Writes one entry and moves the account balance by its signed effect
@@ -209,6 +213,8 @@ async function post(tx: Tx, input: PostInput) {
       reversalOfId: input.reversalOfId,
       oneTime: input.oneTime ?? false,
       countInBudget: input.countInBudget ?? false,
+      flag: input.flag ?? null,
+      flagNote: input.flagNote ?? null,
     },
   });
 }
@@ -326,6 +332,37 @@ export async function adjustOpeningBalance(
       reason: reason ?? null,
     });
     return { account: updated, ledgerEntry };
+  });
+}
+
+/**
+ * Sets an account's balance by hand. Nothing is overwritten: the difference
+ * is posted today as an ADJUSTMENT, flagged BALANCE_EDIT with the user's
+ * comment, so every statement shows the edit and still adds up. The caller
+ * checks the user's password first.
+ */
+export async function editBalance(userId: string, accountId: string, newBalance: number, comment: string) {
+  return db.$transaction(async (tx: Tx) => {
+    const account = await tx.account.findFirst({ where: { id: accountId, userId } });
+    if (!account) throw new ValidationError("Account not found.");
+    assertOpen(account);
+    const from = Number(account.currentBalance);
+    const delta = Math.round((newBalance - from) * 100) / 100;
+    if (delta === 0) throw new ValidationError(`${account.name}'s balance is already ${newBalance.toFixed(2)}.`);
+    const owner = await tx.user.findUnique({ where: { id: userId }, select: { timezone: true } });
+    const ledgerEntry = await post(tx, {
+      userId,
+      accountId,
+      type: "ADJUSTMENT",
+      amount: delta,
+      currency: account.currency,
+      date: todayIn(owner?.timezone || "UTC"),
+      description: `Balance edited by hand, ${formatMoney(from, account.currency)} → ${formatMoney(newBalance, account.currency)}: ${comment}`,
+      flag: "BALANCE_EDIT",
+      flagNote: comment,
+    });
+    await audit(tx, userId, "account", accountId, "account.balance_edited", `Balance of ${account.name} edited by hand`, { from, to: newBalance, delta, comment });
+    return { ledgerEntry, balance: newBalance, delta };
   });
 }
 

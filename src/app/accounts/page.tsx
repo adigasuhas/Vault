@@ -24,6 +24,7 @@ import { CloseAccountDialog } from "@/components/accounts/CloseAccountDialog";
 import { ACCOUNT_GROUPS, ACCOUNT_KINDS, kindOf, isCredit } from "@/components/accounts/account-kinds";
 import { ArrowLeftRight, ChevronDown, Landmark, MoreHorizontal, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { EditBalanceDialog } from "@/components/accounts/EditBalanceDialog";
 
 interface Account {
   id: string;
@@ -43,7 +44,7 @@ interface Account {
 
 const mask = (n: string | null) => (n ? `•••• ${n.slice(-4)}` : null);
 
-function AccountCard({ a, onEdit, onArchive, onClose }: { a: Account; onEdit: () => void; onArchive: () => void; onClose: () => void }) {
+function AccountCard({ a, onEdit, onArchive, onClose, onEditBalance }: { a: Account; onEdit: () => void; onArchive: () => void; onClose: () => void; onEditBalance: () => void }) {
   const k = kindOf(a.accountType);
   const Icon = k.icon;
   const bal = Number(a.currentBalance);
@@ -75,6 +76,7 @@ function AccountCard({ a, onEdit, onArchive, onClose }: { a: Account; onEdit: ()
               <DropdownMenuItem asChild><Link href={`/accounts/${a.id}`}>Statement</Link></DropdownMenuItem>
               <DropdownMenuItem asChild><Link href={`/accounts?tab=transfers&new=1&from=${a.id}`}>Transfer from here</Link></DropdownMenuItem>
               <DropdownMenuItem onClick={onEdit}>Edit details</DropdownMenuItem>
+              <DropdownMenuItem onClick={onEditBalance}>Edit balance…</DropdownMenuItem>
               <DropdownMenuItem onClick={onArchive}>{a.status === "ARCHIVED" ? "Restore to active" : "Archive (hide)"}</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={onClose}>Close account…</DropdownMenuItem>
@@ -140,6 +142,7 @@ export default function AccountsPage() {
   const [editing, setEditing] = useState<Account | null>(null);
   const [edit, setEdit] = useState<FormState>(blank);
   const [closing, setClosing] = useState<Account | null>(null);
+  const [editingBalance, setEditingBalance] = useState<Account | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -341,7 +344,7 @@ export default function AccountsPage() {
             <Section key={g.key} title={g.label}>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {items.map((a) => (
-                  <AccountCard key={a.id} a={a} onEdit={() => startEdit(a)} onArchive={() => toggleArchive(a)} onClose={() => setClosing(a)} />
+                  <AccountCard key={a.id} a={a} onEdit={() => startEdit(a)} onArchive={() => toggleArchive(a)} onClose={() => setClosing(a)} onEditBalance={() => setEditingBalance(a)} />
                 ))}
               </div>
             </Section>
@@ -363,7 +366,7 @@ export default function AccountsPage() {
           </button>
           {showClosed && (
             <div className="mt-4 grid gap-4 opacity-80 sm:grid-cols-2 lg:grid-cols-3">
-              {closed.map((a) => <AccountCard key={a.id} a={a} onEdit={() => {}} onArchive={() => {}} onClose={() => {}} />)}
+              {closed.map((a) => <AccountCard key={a.id} a={a} onEdit={() => {}} onArchive={() => {}} onClose={() => {}} onEditBalance={() => {}} />)}
             </div>
           )}
         </section>
@@ -527,6 +530,7 @@ export default function AccountsPage() {
         onOpenChange={(o) => !o && setClosing(null)}
         onClosed={load}
       />
+      <EditBalanceDialog account={editingBalance} open={!!editingBalance} onOpenChange={(o) => !o && setEditingBalance(null)} onDone={load} />
     </div>
   );
 }

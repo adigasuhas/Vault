@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CloseAccountDialog } from "@/components/accounts/CloseAccountDialog";
+import { EditBalanceDialog } from "@/components/accounts/EditBalanceDialog";
 import { kindOf } from "@/components/accounts/account-kinds";
 import { ArrowLeft, CheckCircle2, AlertTriangle, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -32,6 +33,9 @@ interface Row {
   reversedAt: string | null;
   isReversal: boolean;
   runningBalance: number;
+  /** BALANCE_EDIT: the balance was set by hand. */
+  flag: string | null;
+  flagNote: string | null;
 }
 interface Data {
   account: { id: string; name: string; bankName: string | null; accountNumber: string | null; currency: string; accountType: string; currentBalance: string; status: string; closedAt: string | null; closureNote: string | null; openingDate: string | null; createdAt: string };
@@ -58,6 +62,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 function describe(r: Row) {
   if (r.type === "OPENING") return "Opening balance";
+  if (r.flag === "BALANCE_EDIT") return "Balance edited by hand";
   if (r.type === "TRANSFER_IN") return `From ${r.counterpartyName ?? "another account"}${r.description ? ` · ${r.description}` : ""}`;
   if (r.type === "TRANSFER_OUT") return `To ${r.counterpartyName ?? "another account"}${r.description ? ` · ${r.description}` : ""}`;
   return r.description || r.scheduleName || r.categoryName || TYPE_LABEL[r.type];
@@ -67,6 +72,7 @@ export default function AccountStatementPage() {
   const { id } = useParams<{ id: string }>();
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editingBalance, setEditingBalance] = useState(false);
   const [type, setType] = useState("ALL");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -117,6 +123,7 @@ export default function AccountStatementPage() {
           <>
             <Button variant="outline" asChild><a href={csvHref}><Download /> CSV</a></Button>
             {!closed && <Button variant="outline" asChild><Link href={`/accounts?tab=transfers&new=1&from=${a.id}`}>Transfer</Link></Button>}
+            {!closed && <Button variant="outline" onClick={() => setEditingBalance(true)}>Edit balance</Button>}
             {!closed && <Button variant="ghost" className="text-negative hover:text-negative" onClick={() => setClosing(true)}>Close account</Button>}
           </>
         }
@@ -177,8 +184,10 @@ export default function AccountStatementPage() {
                         {r.categoryName && r.type === "EXPENSE" && r.description && <span className="text-xs text-muted-foreground">{r.categoryName}</span>}
                         {r.reversedAt && <StatusBadge tone="neutral">Reversed</StatusBadge>}
                         {r.isReversal && <StatusBadge tone="outline">Reversal</StatusBadge>}
-                        {r.type === "ADJUSTMENT" && <StatusBadge tone="info">Adjustment</StatusBadge>}
+                        {r.type === "ADJUSTMENT" && r.flag !== "BALANCE_EDIT" && <StatusBadge tone="info">Adjustment</StatusBadge>}
+                        {r.flag === "BALANCE_EDIT" && <StatusBadge tone="warning">Edited by hand</StatusBadge>}
                       </div>
+                      {r.flag === "BALANCE_EDIT" && r.flagNote && <p className="mt-0.5 text-xs text-muted-foreground">&ldquo;{r.flagNote}&rdquo;</p>}
                     </td>
                     <td className="px-3 py-3 text-right"><Money value={r.signed} currency={r.currency} signed className={cn("font-medium", r.reversedAt && "opacity-60")} /></td>
                     <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{formatMoney(Math.round(r.runningBalance * 100) / 100, r.currency)}</td>
@@ -198,6 +207,8 @@ export default function AccountStatementPage() {
           </div>
         )}
       </Panel>
+
+      <EditBalanceDialog account={a} open={editingBalance} onOpenChange={setEditingBalance} onDone={load} />
 
       <CloseAccountDialog
         account={closing ? { id: a.id, name: a.name, currency: a.currency, currentBalance: a.currentBalance, status: a.status } : null}

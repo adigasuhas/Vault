@@ -45,6 +45,7 @@ export const GET = authed(async (req, { userId }) => {
   if (q) where.OR = [{ description: { contains: q, mode: "insensitive" } }, { category: { name: { contains: q, mode: "insensitive" } } }];
   const state = sp.get("state");
   if (state === "reversed") where.OR = [...(where.OR ?? []), { reversedAt: { not: null } }, { type: "REVERSAL" }];
+  if (state === "edited") where.flag = "BALANCE_EDIT";
 
   const format = sp.get("format");
   const page = Math.max(0, Number(sp.get("page")) || 0);
@@ -66,6 +67,8 @@ export const GET = authed(async (req, { userId }) => {
   ]);
 
   const rows = entries.map((e) => ({
+    flag: e.flag,
+    flagNote: e.flagNote,
     id: e.id,
     date: e.date,
     postedAt: e.createdAt,

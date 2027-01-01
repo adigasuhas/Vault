@@ -318,6 +318,10 @@ model LedgerEntry {
   // spending from one-off purchases.
   oneTime           Boolean          @default(false)
   countInBudget     Boolean          @default(false)
+  // BALANCE_EDIT: the user set the account's balance by hand (an ADJUSTMENT
+  // for the difference). Flagged in every statement, with their comment.
+  flag              String?
+  flagNote          String?
   createdAt         DateTime         @default(now())
 
   @@index([userId])

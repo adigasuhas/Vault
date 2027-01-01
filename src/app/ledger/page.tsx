@@ -25,6 +25,8 @@ interface Row {
   currency: string;
   reversedAt: string | null;
   isReversal: boolean;
+  flag: string | null;
+  flagNote: string | null;
 }
 interface Data { entries: Row[]; total: number; page: number; hasMore: boolean }
 
@@ -40,6 +42,7 @@ const TYPES: [string, string][] = [
   ["FROM_INVESTMENT_CASH", "From investment cash"],
   ["REVERSAL", "Reversals"],
   ["ADJUSTMENT", "Adjustments"],
+  ["EDITED", "Edited by hand"],
   ["OPENING", "Opening balances"],
 ];
 
@@ -66,7 +69,8 @@ export default function LedgerPage() {
   const params = useMemo(() => {
     const p = new URLSearchParams();
     if (accountId !== "ALL") p.set("accountId", accountId);
-    if (type !== "ALL") p.set("type", type);
+    if (type === "EDITED") p.set("state", "edited");
+    else if (type !== "ALL") p.set("type", type);
     if (from) p.set("from", from);
     if (to) p.set("to", to);
     if (query) p.set("q", query);
@@ -148,11 +152,13 @@ export default function LedgerPage() {
                     <td className="px-5 py-2.5 font-mono text-xs whitespace-nowrap text-muted-foreground">{formatDate(r.date)}</td>
                     <td className="px-3 py-2.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={cn(r.reversedAt && "text-muted-foreground line-through decoration-muted-foreground/40")}>{r.description}</span>
+                        <span className={cn(r.reversedAt && "text-muted-foreground line-through decoration-muted-foreground/40")}>{r.flag === "BALANCE_EDIT" ? "Balance edited by hand" : r.description}</span>
                         {r.category && r.description !== r.category && <span className="text-xs text-muted-foreground">{r.category}</span>}
                         {r.reversedAt && <StatusBadge tone="neutral">Reversed</StatusBadge>}
                         {r.isReversal && <StatusBadge tone="outline">Reversal</StatusBadge>}
+                        {r.flag === "BALANCE_EDIT" && <StatusBadge tone="warning">Edited by hand</StatusBadge>}
                       </div>
+                      {r.flag === "BALANCE_EDIT" && r.flagNote && <p className="mt-0.5 text-xs text-muted-foreground">&ldquo;{r.flagNote}&rdquo;</p>}
                       <p className="text-xs text-muted-foreground md:hidden">{r.account?.name ?? "No account"}</p>
                     </td>
                     <td className="hidden px-3 py-2.5 md:table-cell">
