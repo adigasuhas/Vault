@@ -3,11 +3,12 @@ import { db } from "@/lib/db";
 import { roundMoney, ValidationError } from "@/lib/validate";
 import { ensureDefaultCategories } from "@/lib/defaults";
 import { loadOccurrences, syncScheduledBudgets, userToday, type Occurrence } from "@/lib/schedules";
-import { monthKey, monthRange } from "@/lib/dates";
+import { isoDate, monthKey, monthRange } from "@/lib/dates";
 import { createFxConverter, type FxConverter } from "@/lib/fx";
 import { audit, bookDuePlannedExpenses, SPEND_EXPENSE, spendOf, type Tx } from "@/lib/ledger";
 import { budgetGroups, groupSpent, planTotal, rootOf } from "@/lib/budget-tree";
 import { fundingView } from "@/lib/budget-funding";
+import { squareOffOpen, squareOffOpensOn, type SquareOffRecord } from "@/lib/square-off";
 
 /**
  * Budgets are per month. A month's plan holds the allocations that apply to
@@ -164,6 +165,8 @@ export interface BudgetLine {
   isRecurring: boolean;
   /** Repeats only in these months (empty: every month, or this month only). */
   repeatMonths: string[];
+  /** Money set aside (Savings, Family support): shown as put aside, not used. */
+  keptAside: boolean;
   source: string;
   accountId: string | null;
   accountName: string | null;
@@ -213,6 +216,8 @@ export interface BudgetGroupView {
   remaining: number;
   /** Logged ahead for later this month (not spent yet). */
   planned: number;
+  /** Money set aside: no spent or left is shown for it. */
+  keptAside: boolean;
   funded: number;
   unfunded: number;
   /** Subcategories shown under it: budgeted ones, then any with spending. */
@@ -244,7 +249,7 @@ export async function budgetForMonth(userId: string, month: string) {
       where: { userId, reversedAt: null, date: { gte: start, lt: end }, OR: [{ type: "EXPENSE" }, { type: "INVESTMENT_PURCHASE", categoryId: { not: null } }] },
       select: { categoryId: true, amount: true, currency: true, oneTime: true, countInBudget: true, expense: SPEND_EXPENSE },
     }),
-    db.category.findMany({ where: { userId }, select: { id: true, name: true, isDefault: true, parentId: true } }),
+    db.category.findMany({ where: { userId }, select: { id: true, name: true, isDefault: true, parentId: true, keptAside: true } }),
     db.account.findMany({ where: { userId }, select: { id: true, name: true } }),
     loadOccurrences(userId, start, last, { direction: "PAYMENT" }),
     loadOccurrences(userId, start, last, { direction: "INCOME" }),
@@ -298,6 +303,8 @@ export async function budgetForMonth(userId: string, month: string) {
 
   // Parent and subcategory lines form groups, each counted once.
   const parentOf = new Map(categories.map((c) => [c.id, c.parentId]));
+  // A subcategory of Savings is money kept aside too.
+  const isKeptAside = (id: string) => !!catName.get(id)?.keptAside || !!catName.get(rootOf(id, parentOf))?.keptAside;
   const groups = budgetGroups(allocations.map((a) => ({ categoryId: a.categoryId, amount: Number(a.budgetAmount) })), categories);
   const groupOf = new Map(groups.map((g) => [g.rootId, g]));
   const funding = await fundingView(userId, plan);
@@ -325,6 +332,7 @@ export async function budgetForMonth(userId: string, month: string) {
       parentId: a.category.parentId,
       isRecurring: a.category.isDefault && a.category.budgetMonths.length === 0,
       repeatMonths: a.category.isDefault ? a.category.budgetMonths : [],
+      keptAside: isKeptAside(a.categoryId),
       source: a.source,
       accountId: a.accountId,
       accountName: a.account?.name ?? null,
@@ -383,6 +391,7 @@ export async function budgetForMonth(userId: string, month: string) {
       parentId: catName.get(id)?.parentId ?? null,
       isRecurring: !!catName.get(id)?.isDefault,
       repeatMonths: [],
+      keptAside: isKeptAside(id),
       source: "NONE",
       accountId: null,
       accountName: null,
@@ -418,6 +427,7 @@ export async function budgetForMonth(userId: string, month: string) {
       spent,
       remaining: g.total - spent,
       planned: roundMoney(g.members.reduce((t, id) => t + (plannedBy.get(id) ?? 0), 0)),
+      keptAside: isKeptAside(g.rootId),
       funded,
       unfunded: roundMoney(Math.max(g.total - funded, 0)),
       children: [...g.budgetedChildren, ...spentChildren],
@@ -426,6 +436,33 @@ export async function budgetForMonth(userId: string, month: string) {
   // Each group once: a parent's envelope and its breakdown are never added together.
   const totalBudgeted = planTotal(groups);
   const totalSpent = [...spend.values()].reduce((s, v) => s + v, 0);
+
+  // Squaring off: what's left in each category once its spending, and what's
+  // still scheduled or planned for it this month, is set aside.
+  const stillDue = new Map<string, number>();
+  for (const [id, occ] of scheduledBy) stillDue.set(id, occ.filter((o) => o.status !== "CONFIRMED").reduce((t, o) => t + o.amount, 0));
+  const usedIn = (id: string) => (spend.get(id) ?? 0) + (stillDue.get(id) ?? 0) + (plannedBy.get(id) ?? 0);
+  const today = await userToday(userId);
+  const done = plan?.squaredOffAt && plan.squareOff ? (plan.squareOff as unknown as SquareOffRecord) : null;
+  const candidates = groupViews
+    .filter((g) => !g.keptAside)
+    .map((g) => {
+      const members = groups.find((x) => x.rootId === g.categoryId)!.members;
+      const used = members.reduce((t, id) => t + usedIn(id), 0);
+      return {
+        categoryId: g.categoryId,
+        name: g.name,
+        total: g.total,
+        spent: g.spent,
+        /** Still scheduled or planned this month: kept in the category. */
+        committed: roundMoney(used - g.spent),
+        left: roundMoney(g.total - used),
+        members,
+        usedBy: Object.fromEntries(members.map((id) => [id, roundMoney(usedIn(id))])),
+      };
+    })
+    .filter((c) => c.left > 0.005);
+  const targets = categories.filter((c) => c.keptAside && !c.parentId).map((c) => ({ id: c.id, name: c.name }));
   const expectedIncome = income.filter((o) => o.status !== "SKIPPED" && o.status !== "REVERSED").reduce((s, o) => s + conv(o).amount, 0);
   void acctName;
 
@@ -452,6 +489,15 @@ export async function budgetForMonth(userId: string, month: string) {
     available: funding?.available ?? null,
     fundingOptions: funding?.options ?? [],
     totalFunded: roundMoney(groupViews.reduce((t, g) => t + Math.min(g.funded, g.total), 0)),
+    squareOff: {
+      /** Can be squared off now (last week of the month, or later). */
+      open: !!plan && !done && squareOffOpen(month, today),
+      opensOn: isoDate(squareOffOpensOn(month)),
+      done: done ? { at: plan!.squaredOffAt!.toISOString(), total: done.total, target: done.target, moves: done.moves } : null,
+      candidates,
+      targets,
+      defaultTarget: (targets.find((t) => t.name.toLowerCase() === "savings") ?? targets[0])?.id ?? null,
+    },
     /** What a line can optionally plan for (links never pay or change them). */
     linkOptions: {
       loans: (await db.loan.findMany({ where: { userId, status: "ACTIVE" }, select: { id: true, name: true, currency: true, emiAmount: true }, orderBy: { name: "asc" } })).map((l) => ({

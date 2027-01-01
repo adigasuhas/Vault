@@ -22,6 +22,8 @@ export interface Line {
   isRecurring: boolean;
   /** Repeats only in these months (YYYY-MM). */
   repeatMonths: string[];
+  /** Money set aside: shown as put aside, not used. */
+  keptAside: boolean;
   source: string;
   accountId: string | null;
   accountName: string | null;
@@ -60,6 +62,7 @@ export interface Group {
   spent: number;
   remaining: number;
   planned: number;
+  keptAside: boolean;
   funded: number;
   unfunded: number;
   children: string[];
@@ -112,10 +115,30 @@ export interface Budget {
   available: { total: number; received: number; expected: number; fromAccounts: number; short: number } | null;
   fundingOptions: FundingOption[];
   totalFunded: number;
+  squareOff: SquareOffState;
   linkOptions: {
     loans: { id: string; name: string; currency: string; emi: number }[];
     paymentSchedules: { id: string; name: string; amount: number; currency: string }[];
   };
+}
+
+export interface SquareOffCandidate {
+  categoryId: string;
+  name: string;
+  total: number;
+  spent: number;
+  /** Still scheduled or planned this month: stays in the category. */
+  committed: number;
+  left: number;
+}
+
+export interface SquareOffState {
+  open: boolean;
+  opensOn: string;
+  done: { at: string; total: number; target: { categoryId: string; name: string }; moves: { categoryId: string; name: string; amount: number }[] } | null;
+  candidates: SquareOffCandidate[];
+  targets: { id: string; name: string }[];
+  defaultTarget: string | null;
 }
 
 export interface Category {

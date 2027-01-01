@@ -23,6 +23,7 @@ export const GET = authed(async (_req, { userId }) => {
       isSystem: true,
       isDefault: true,
       budgetMonths: true,
+      keptAside: true,
       defaultAmount: true,
       defaultAccountId: true,
       defaultSince: true,

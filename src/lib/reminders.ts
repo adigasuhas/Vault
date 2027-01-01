@@ -65,7 +65,8 @@ export async function remindersFor(userId: string): Promise<Reminder[]> {
   const month = monthKey(today);
   const budget = await budgetForMonth(userId, month);
   for (const l of budget.lines) {
-    if (l.budgetAmount <= 0) continue;
+    // Money kept aside isn't "used up": no alerts for it.
+    if (l.budgetAmount <= 0 || l.keptAside) continue;
     const used = (l.spent / l.budgetAmount) * 100;
     if (used >= setting.budgetAlertThreshold) {
       out.push({

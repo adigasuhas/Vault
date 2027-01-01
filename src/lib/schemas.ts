@@ -287,6 +287,8 @@ export const createCategorySchema = z.object({
   /** Make it a subcategory of this top-level category. */
   parentId: zId.nullish(),
   color: CATEGORY_COLOR.nullish(),
+  /** Money set aside (like Savings) rather than spent. */
+  keptAside: z.boolean().optional(),
 });
 export const patchCategorySchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
@@ -294,6 +296,7 @@ export const patchCategorySchema = z.object({
   /** Move under another top-level category, or (null) to the top level. */
   parentId: zId.nullable().optional(),
   color: CATEGORY_COLOR.nullable().optional(),
+  keptAside: z.boolean().optional(),
 });
 /** Deleting a category that's in use: move what refers to it to `reassignTo`,
  * or (budget lines only) drop them from their budgets. */

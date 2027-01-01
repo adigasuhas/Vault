@@ -352,6 +352,10 @@ model Category {
   // When it repeats only in some months: those months (YYYY-MM). Empty means
   // every month from defaultSince.
   budgetMonths     String[]   @default([])
+  // Money set aside rather than spent (Savings, Family support): the budget
+  // shows what's put aside, not how much of it is "used", and squaring off
+  // a month moves leftovers into one of these.
+  keptAside        Boolean    @default(false)
   // Used as the starting budgetAmount when a default category auto-populates
   // a new month (see ensureBudgetPlanWithAllocations) — lets a source like a
   // Loan's EMI pre-fill every future month's budget instead of starting at 0.
@@ -646,6 +650,10 @@ model BudgetPlan {
   // Every amount on this plan (income and lines) is in this currency.
   currency    String   @default("INR")
   totalIncome Decimal  @default(0)
+  // Squared off: what was left in the chosen categories moved to a kept-aside
+  // line (Savings). `squareOff` holds what moved and what to put back on undo.
+  squaredOffAt DateTime?
+  squareOff    Json?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

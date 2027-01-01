@@ -32,6 +32,8 @@ export interface CategoryItem {
   sortOrder: number;
   isSystem: boolean;
   isDefault: boolean;
+  /** Money set aside rather than spent. */
+  keptAside?: boolean;
   /** Repeats only in these months. */
   budgetMonths?: string[];
   loan: { id: string; name: string } | null;
@@ -185,9 +187,9 @@ export function CategoryManager() {
         {c.color ? <ColorDot color={c.color} /> : <span aria-hidden className="w-2.5 shrink-0" />}
         <div className="min-w-0 flex-1">
           <p className={cn("truncate text-sm", c.depth === 0 && "font-medium")}>{c.name}</p>
-          {(kids.length > 0 || c.isDefault || c.loan) && (
+          {(kids.length > 0 || c.isDefault || c.loan || c.keptAside) && (
             <p className="truncate text-[11.5px] text-muted-foreground">
-              {[kids.length ? plural(kids.length, "subcategory", "subcategories") : null, c.isDefault ? (c.budgetMonths?.length ? `budgeted in ${c.budgetMonths.length} months` : "repeats monthly") : null, c.loan ? `EMIs of ${c.loan.name}` : null].filter(Boolean).join(" · ")}
+              {[kids.length ? plural(kids.length, "subcategory", "subcategories") : null, c.keptAside ? "kept aside" : null, c.isDefault ? (c.budgetMonths?.length ? `budgeted in ${c.budgetMonths.length} months` : "repeats monthly") : null, c.loan ? `EMIs of ${c.loan.name}` : null].filter(Boolean).join(" · ")}
             </p>
           )}
         </div>
@@ -286,6 +288,7 @@ function CategoryForm({
   const [name, setName] = useState(category?.name ?? "");
   const [parentId, setParentId] = useState<string | null>(category ? category.parentId : initialParent);
   const [color, setColor] = useState<string | null>(category?.color ?? null);
+  const [keptAside, setKeptAside] = useState(category?.keptAside ?? false);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
@@ -293,10 +296,10 @@ function CategoryForm({
     setBusy(true);
     try {
       if (category) {
-        await api(`/api/budget/categories/${category.id}`, { method: "PATCH", body: { name: name.trim(), parentId, color } });
+        await api(`/api/budget/categories/${category.id}`, { method: "PATCH", body: { name: name.trim(), parentId, color, keptAside } });
         toast.success(`${name.trim()} saved. Its transactions and budgets are unchanged.`);
       } else {
-        await api("/api/categories", { body: { name: name.trim(), parentId, color } });
+        await api("/api/categories", { body: { name: name.trim(), parentId, color, keptAside } });
         toast.success(parentId ? `${name.trim()} added under ${parents.find((p) => p.id === parentId)?.name}.` : `${name.trim()} added.`);
       }
       onClose();
@@ -333,6 +336,15 @@ function CategoryForm({
             <Label>Colour</Label>
             <ColorPicker value={color} onChange={setColor} />
           </div>
+          {!parentId && (
+            <label className="flex cursor-pointer gap-2.5 rounded-lg border border-border p-3">
+              <input type="checkbox" className="mt-0.5 accent-[var(--brass)]" checked={keptAside} onChange={(e) => setKeptAside(e.target.checked)} />
+              <span>
+                <span className="block text-sm">Money kept aside</span>
+                <span className="block text-xs text-muted-foreground">Like Savings: the budget shows what&apos;s put aside, not how much is used, and squaring off a month can move leftovers here.</span>
+              </span>
+            </label>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={busy || !name.trim()}>{busy ? "Saving…" : category ? "Save" : "Add"}</Button>

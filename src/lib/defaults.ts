@@ -14,6 +14,9 @@ export { DEFAULT_CATEGORIES, STARTER_GROUPS };
  * since the Budget page fires /api/budget and /api/categories in parallel
  * on first load). `skipDuplicates` relies on the (userId, name) unique
  * constraint to make that race harmless instead of seeding twice. */
+/** Starters that hold money set aside rather than spent. */
+const KEPT_ASIDE = new Set(["Savings", "Family support"]);
+
 export async function ensureDefaultCategories(userId: string) {
   const count = await db.category.count({ where: { userId } });
   if (count > 0) return;
@@ -22,7 +25,7 @@ export async function ensureDefaultCategories(userId: string) {
   const tops = [...STARTER_GROUPS.map((g) => g.name), ...DEFAULT_CATEGORIES.filter((n) => !grouped.has(n))];
   // Groups first, in the order above, then the ungrouped starters in theirs.
   await db.category.createMany({
-    data: tops.map((name, index) => ({ userId, name, sortOrder: index, isDefault: false, isSystem: true })),
+    data: tops.map((name, index) => ({ userId, name, sortOrder: index, isDefault: false, isSystem: true, keptAside: KEPT_ASIDE.has(name) })),
     skipDuplicates: true,
   });
   const parents = await db.category.findMany({ where: { userId, name: { in: STARTER_GROUPS.map((g) => g.name) } }, select: { id: true, name: true } });

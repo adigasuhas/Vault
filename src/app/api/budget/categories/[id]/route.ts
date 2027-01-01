@@ -24,8 +24,8 @@ export const PATCH = authed<{ id: string }>(async (req, { userId, params }) => {
   const current = monthKey(await userToday(userId));
   try {
     return await db.$transaction(async (tx: Tx) => {
-      if (input.name !== undefined || input.parentId !== undefined || input.color !== undefined) {
-        await updateCategory(tx, userId, existing.id, { name: input.name, parentId: input.parentId, color: input.color });
+      if (input.name !== undefined || input.parentId !== undefined || input.color !== undefined || input.keptAside !== undefined) {
+        await updateCategory(tx, userId, existing.id, { name: input.name, parentId: input.parentId, color: input.color, keptAside: input.keptAside });
       }
       const category = await tx.category.update({
         where: { id: existing.id },

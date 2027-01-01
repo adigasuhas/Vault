@@ -43,20 +43,20 @@ function uniqueName(err: unknown): never {
 
 /** Creates a category inside the caller's transaction (e.g. a budget line
  * that names a new subcategory). */
-export async function createCategoryTx(tx: Tx, userId: string, input: { name: string; parentId?: string | null; color?: string | null }) {
+export async function createCategoryTx(tx: Tx, userId: string, input: { name: string; parentId?: string | null; color?: string | null; keptAside?: boolean }) {
   await lockCategories(tx, userId);
   const parentId = input.parentId ?? null;
   if (parentId) await assertParent(tx, userId, parentId);
   const dup = await tx.category.findFirst({ where: { userId, name: { equals: input.name, mode: "insensitive" } }, select: { name: true } });
   if (dup) throw new ValidationError(`You already have a category called "${dup.name}". Pick it from the list.`);
   const category = await tx.category.create({
-    data: { userId, name: input.name, parentId, color: input.color ?? null, sortOrder: await nextSortOrder(tx, userId, parentId) },
+    data: { userId, name: input.name, parentId, color: input.color ?? null, keptAside: input.keptAside ?? false, sortOrder: await nextSortOrder(tx, userId, parentId) },
   });
   await audit(tx, userId, "category", category.id, "category.create", `Category ${category.name} created`, { parentId });
   return category;
 }
 
-export async function createCategory(userId: string, input: { name: string; parentId?: string | null; color?: string | null }) {
+export async function createCategory(userId: string, input: { name: string; parentId?: string | null; color?: string | null; keptAside?: boolean }) {
   try {
     return await db.$transaction((tx: Tx) => createCategoryTx(tx, userId, input));
   } catch (err) {
@@ -66,7 +66,7 @@ export async function createCategory(userId: string, input: { name: string; pare
 
 /** Name, colour and position in the tree. Moving keeps everything the
  * category holds; it lands at the end of its new siblings. */
-export async function updateCategory(tx: Tx, userId: string, id: string, input: { name?: string; parentId?: string | null; color?: string | null }) {
+export async function updateCategory(tx: Tx, userId: string, id: string, input: { name?: string; parentId?: string | null; color?: string | null; keptAside?: boolean }) {
   await lockCategories(tx, userId);
   const existing = await tx.category.findFirst({ where: { id, userId } });
   if (!existing) throw new ValidationError("Category not found.");
@@ -78,6 +78,7 @@ export async function updateCategory(tx: Tx, userId: string, id: string, input: 
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.color !== undefined ? { color: input.color } : {}),
+        ...(input.keptAside !== undefined ? { keptAside: input.keptAside } : {}),
         ...(moving ? { parentId: input.parentId, sortOrder: await nextSortOrder(tx, userId, input.parentId ?? null) } : {}),
       },
     });

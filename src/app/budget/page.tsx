@@ -22,6 +22,7 @@ import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, CornerDownRigh
 import { cn } from "@/lib/utils";
 import { useCurrency } from "@/context/CurrencyContext";
 import { MoneySources } from "@/components/budget/MoneySources";
+import { SquareOff } from "@/components/budget/SquareOff";
 import { RepeatPicker, monthsText, type RepeatValue } from "@/components/budget/RepeatPicker";
 import { FundingEditor, useChoices, type FundingRow } from "@/components/budget/FundingEditor";
 import { sourceKey, type Account, type Budget, type Category, type Group, type Line } from "@/components/budget/types";
@@ -610,6 +611,8 @@ export default function BudgetPage() {
             </Panel>
           )}
 
+          {data.hasPlan && <SquareOff data={data} onChanged={load} />}
+
           {(data.hasPlan || !data.isPast) && <MoneySources data={data} onChanged={load} />}
 
           {(data.hasPlan || !data.isPast) && (
@@ -671,10 +674,16 @@ export default function BudgetPage() {
                               )}
                               {own && g.breakdown > 0 && <p className="px-1.5 text-[11px] text-muted-foreground tabular-nums">{formatMoney(cents(g.breakdown), c)} split</p>}
                             </div>
-                            <div className="hidden text-right text-sm tabular-nums sm:block"><span className={g.spent > g.total && g.spent > 0 ? "text-negative" : ""}>{formatMoney(cents(g.spent), c)}</span></div>
-                            <div className="hidden text-right text-sm tabular-nums sm:block">{leftCell(g.remaining)}</div>
+                            {g.keptAside ? (
+                              <div className="hidden text-right text-sm text-muted-foreground sm:col-span-2 sm:block">Kept aside</div>
+                            ) : (
+                              <>
+                                <div className="hidden text-right text-sm tabular-nums sm:block"><span className={g.spent > g.total && g.spent > 0 ? "text-negative" : ""}>{formatMoney(cents(g.spent), c)}</span></div>
+                                <div className="hidden text-right text-sm tabular-nums sm:block">{leftCell(g.remaining)}</div>
+                              </>
+                            )}
                             <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:justify-end">
-                              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(cents(g.spent), c)} spent · {g.remaining < 0 ? `${formatMoney(cents(-g.remaining), c)} over` : `${formatMoney(cents(g.remaining), c)} left`}</span>
+                              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{g.keptAside ? "Kept aside" : `${formatMoney(cents(g.spent), c)} spent · ${g.remaining < 0 ? `${formatMoney(cents(-g.remaining), c)} over` : `${formatMoney(cents(g.remaining), c)} left`}`}</span>
                               {own ? (
                                 lineMenu(own, g)
                               ) : (
@@ -688,8 +697,8 @@ export default function BudgetPage() {
                               )}
                             </div>
                           </div>
-                          {bar(g.spent, g.total, (own?.scheduledTotal ?? 0) + g.planned)}
-                          {g.planned > 0 && <p className="mt-1.5 text-[11.5px] text-muted-foreground">{formatMoney(cents(g.planned), c)} planned for later this month (not spent yet)</p>}
+                          {!g.keptAside && bar(g.spent, g.total, (own?.scheduledTotal ?? 0) + g.planned)}
+                          {!g.keptAside && g.planned > 0 && <p className="mt-1.5 text-[11.5px] text-muted-foreground">{formatMoney(cents(g.planned), c)} planned for later this month (not spent yet)</p>}
                           {own && details(own, g)}
                           {kids.length > 0 && isOpen && (
                             <ul aria-label={`${g.name}'s subcategories`} className="mt-3 divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">
@@ -716,10 +725,16 @@ export default function BudgetPage() {
                                       <div className="text-right">
                                         {l ? <InlineAmount value={l.budgetAmount} currency={c} label={name} onSave={(v) => saveAmount(l, v)} /> : <span className="px-1.5 text-sm text-muted-foreground">–</span>}
                                       </div>
-                                      <div className="hidden text-right text-sm tabular-nums sm:block">{formatMoney(cents(spent), c)}</div>
-                                      <div className="hidden text-right text-sm tabular-nums sm:block">{l ? leftCell(l.budgetAmount - spent) : <span className="text-muted-foreground">–</span>}</div>
+                                      {g.keptAside ? (
+                                        <div className="hidden text-right text-sm text-muted-foreground sm:col-span-2 sm:block">Kept aside</div>
+                                      ) : (
+                                        <>
+                                          <div className="hidden text-right text-sm tabular-nums sm:block">{formatMoney(cents(spent), c)}</div>
+                                          <div className="hidden text-right text-sm tabular-nums sm:block">{l ? leftCell(l.budgetAmount - spent) : <span className="text-muted-foreground">–</span>}</div>
+                                        </>
+                                      )}
                                       <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:justify-end">
-                                        <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{formatMoney(cents(spent), c)} spent{l ? ` · ${formatMoney(cents(l.budgetAmount - spent), c)} left` : ""}</span>
+                                        <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{g.keptAside ? "Kept aside" : `${formatMoney(cents(spent), c)} spent${l ? ` · ${formatMoney(cents(l.budgetAmount - spent), c)} left` : ""}`}</span>
                                         {l ? lineMenu(l, null) : <Button size="sm" variant="ghost" onClick={() => setDialog({ line: null, prefill: id, subcategoryOf: g.categoryId })}>Budget it</Button>}
                                       </div>
                                     </div>
